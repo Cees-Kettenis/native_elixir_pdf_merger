@@ -6,6 +6,7 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
   alias NativeElixirPdfUtilities.Pdf.InfoCodec
   alias NativeElixirPdfUtilities.Validators.IncrementalValidator
   alias NativeElixirPdfUtilities.Validators.PdfVersionValidator
+  alias NativeElixirPdfUtilities.Validators.PdfAnnotationValidator
   alias NativeElixirPdfUtilities.Validators.PdfValidator
   alias NativeElixirPdfUtilities.Validators.FormInspectionValidator
   alias NativeElixirPdfUtilities.Validators.CollectionValidator
@@ -388,45 +389,41 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
 
   defp validate_retained_annotation(document, page, ref, painted, count) do
     with {:ok, annotation} <- PdfValidator.dictionary(document, ref),
-         {:ok, flags} <- PdfValidator.optional_entry(document, annotation, "F", 0) do
-      cond do
-        not is_integer(flags) or flags < 0 ->
-          error(:invalid_form, "retained annotation F flags must be a non-negative integer")
+         {:ok, flags} <- PdfAnnotationValidator.flags(document, annotation, :retained),
+         {:ok, subtype} <- PdfValidator.resolve(document, annotation["Subtype"]) do
+      if PdfAnnotationValidator.hidden_on_screen?(subtype, flags) do
+        :ok
+      else
+        with {:ok, [x0, y0, x1, y1]} <-
+               PdfValidator.number_array(document, annotation["Rect"], 4),
+             {:ok, _, [left, bottom, right, top]} <-
+               annotation_frame(document, page, flags, [
+                 min(x0, x1),
+                 min(y0, y1),
+                 max(x0, x1),
+                 max(y0, y1)
+               ]),
+             :ok <-
+               NativeElixirPdfUtilities.Validators.ResourceBudgetValidator.reserve(
+                 :max_work,
+                 count,
+                 :forms
+               ) do
+          overlaps? =
+            Enum.any?(painted, fn [widget_left, widget_bottom, widget_right, widget_top] ->
+              max(left, widget_left) < min(right, widget_right) and
+                max(bottom, widget_bottom) < min(top, widget_top)
+            end)
 
-        hidden_flags(flags) ->
-          :ok
-
-        true ->
-          with {:ok, [x0, y0, x1, y1]} <-
-                 PdfValidator.number_array(document, annotation["Rect"], 4),
-               {:ok, _, [left, bottom, right, top]} <-
-                 annotation_frame(document, page, flags, [
-                   min(x0, x1),
-                   min(y0, y1),
-                   max(x0, x1),
-                   max(y0, y1)
-                 ]),
-               :ok <-
-                 NativeElixirPdfUtilities.Validators.ResourceBudgetValidator.reserve(
-                   :max_work,
-                   count,
-                   :forms
-                 ) do
-            overlaps? =
-              Enum.any?(painted, fn [widget_left, widget_bottom, widget_right, widget_top] ->
-                max(left, widget_left) < min(right, widget_right) and
-                  max(bottom, widget_bottom) < min(top, widget_top)
-              end)
-
-            if overlaps? and not borderless_link?(document, annotation) do
-              error(
-                :unsupported_form,
-                "flattening would move a widget behind an overlapping retained annotation"
-              )
-            else
-              :ok
-            end
+          if overlaps? and not borderless_link?(document, annotation) do
+            error(
+              :unsupported_form,
+              "flattening would move a widget behind an overlapping retained annotation"
+            )
+          else
+            :ok
           end
+        end
       end
     end
   end
@@ -478,7 +475,7 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
         normal: static.normal,
         states: [],
         flags: static.flags,
-        hidden: hidden_flags(static.flags)
+        hidden: PdfAnnotationValidator.hidden_on_screen?({:name, "Widget"}, static.flags)
       }
 
       flatten_placement(context.document, widget, %{
@@ -938,9 +935,7 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
 
   defp widgets(document, dictionaries, page_widgets, signature?) do
     Enum.reduce_while(dictionaries, {:ok, []}, fn {ref, dictionary}, {:ok, acc} ->
-      flags = Map.get(dictionary, "F", 0)
-
-      with true <- is_integer(flags) and flags >= 0,
+      with {:ok, flags} <- PdfAnnotationValidator.flags(document, dictionary, :widget),
            true <- match?({:ref, _}, ref),
            [{page, index}] <- Map.get(page_widgets, ref, []),
            {:ok, rect} <- PdfValidator.number_array(document, dictionary["Rect"], 4),
@@ -972,7 +967,7 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
           ref: ref,
           dictionary: dictionary,
           flags: flags,
-          hidden: hidden_flags(flags),
+          hidden: PdfAnnotationValidator.hidden_on_screen?({:name, "Widget"}, flags),
           paint_index: index,
           page: page,
           rect: rect,
@@ -997,7 +992,7 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
           {:halt,
            error(
              :invalid_form,
-             "widget must have non-negative integer F flags and be an indirect annotation on one page with a positive Rect"
+             "widget must be an indirect annotation on one page with a positive Rect"
            )}
       end
     end)
@@ -1570,9 +1565,6 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
       end
     end
   end
-
-  # The same screen policy governs widgets and ordered static native appearances.
-  defp hidden_flags(flags), do: (flags &&& (2 ||| 32)) != 0
 
   defp error(reason, message), do: Diagnostics.error(:forms, reason, message)
 end

@@ -17,8 +17,6 @@ defmodule NativeElixirPdfUtilities.Validators.RenderAnnotationValidator do
            {:ref, PdfValidator.ref()}
            | {:widget, map(), {number(), number()}, [TextValidator.instruction()]}
 
-  @invisible_hidden_no_view 1 + 2 + 32
-
   @doc "Selects visible normal appearances in page paint order, with each placement in PDF user space."
   @spec appearances(PdfValidator.context(), map()) ::
           {:ok, [{appearance(), [number()]}]}
@@ -60,17 +58,10 @@ defmodule NativeElixirPdfUtilities.Validators.RenderAnnotationValidator do
     document = source.document
 
     with {:ok, annotation} <- PdfValidator.dictionary(document, ref),
-         {:ok, flags} <- PdfValidator.optional_entry(document, annotation, "F", 0),
+         {:ok, flags} <- PdfAnnotationValidator.flags(document, annotation, :render),
          {:ok, subtype} <- PdfValidator.resolve(document, annotation["Subtype"]) do
       cond do
-        not is_integer(flags) or flags < 0 ->
-          Diagnostics.error(
-            :annotations,
-            :invalid_pdf_input,
-            "annotation /F must be a non-negative integer"
-          )
-
-        Bitwise.band(flags, @invisible_hidden_no_view) != 0 or subtype == {:name, "Popup"} ->
+        PdfAnnotationValidator.hidden_on_screen?(subtype, flags) or subtype == {:name, "Popup"} ->
           :skip
 
         subtype == {:name, "Link"} and FormValidator.borderless_link?(document, annotation) ->

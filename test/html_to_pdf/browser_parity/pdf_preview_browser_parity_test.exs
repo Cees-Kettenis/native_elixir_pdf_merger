@@ -138,5 +138,11 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfPreviewBrowserParityTest do
     assert length(references) == 2
     assert {:ok, [_, _] = previews} = Render.pages(pdf)
     Enum.zip_with(previews, references, &PdfVisualCompare.assert_preview!/2)
+
+    # ISO 32000-1 Table 165. The Invisible bit must preserve all four Widget
+    # appearances, including generated text on a rotated page.
+    assert length(:binary.matches(pdf, "/F 4")) == 4
+    flagged = :binary.replace(pdf, "/F 4", "/F 5", [:global])
+    assert {:ok, ^previews} = Render.pages(flagged)
   end
 end

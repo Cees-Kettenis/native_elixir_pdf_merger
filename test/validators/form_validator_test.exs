@@ -252,6 +252,35 @@ defmodule NativeElixirPdfUtilities.FormValidatorTest do
     end
   end
 
+  test "flattening skips invisible custom overlaps but protects visible annotation order" do
+    for {subtype, flags, safe?} <- [
+          {"Custom", 1, true},
+          {"Custom", 5, true},
+          {"Custom", 4, false},
+          {"Stamp", 1, false},
+          {"Text", 5, false},
+          {"Stamp", 3, true},
+          {"Stamp", 33, true}
+        ] do
+      note = %{"Subtype" => {:name, subtype}, "Rect" => [15, 15, 55, 55], "F" => flags}
+      pdf = overlapping_widgets_pdf([60, 10, 85, 60], note)
+      result = Forms.flatten(pdf, fields: ["group.red"])
+
+      if safe? do
+        assert {:ok, output} = result
+        assert {:ok, [%{name: "group.blue"}]} = Forms.fields(output)
+        assert {:ok, context} = Reader.read_validated(output)
+        [_, retained] = hd(context.pages).dictionary["Annots"]
+
+        assert {:ok, %{"F" => ^flags, "Subtype" => {:name, ^subtype}}} =
+                 Reader.dictionary(context.document, retained)
+      else
+        assert {:error, {:unsupported_form, %{source: "page 1", message: message}}} = result
+        assert message =~ "overlapping retained annotation"
+      end
+    end
+  end
+
   test "only links without a visible border or normal appearance can overlap a selected upper widget" do
     base = %{"Subtype" => {:name, "Link"}, "Rect" => [20, 20, 40, 40], "Border" => [0, 0, 0]}
 

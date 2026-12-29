@@ -89,6 +89,10 @@ A transparent background leaves painted white objects white.
 
 ## Appearance and limits
 
+Previews omit annotations marked Hidden or NoView. The Invisible flag
+only hides unrecognized annotation types. Standard annotations such as
+form widgets and stamps remain visible with that flag alone.
+
 Visible form widgets and annotations use their saved normal appearance.
 If a widget has no saved appearance, the renderer can draw a borderless
 single-line text field, a comb field (one character per cell) or a combo

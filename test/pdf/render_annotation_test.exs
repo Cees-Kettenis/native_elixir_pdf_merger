@@ -3,7 +3,7 @@ defmodule NativeElixirPdfUtilities.RenderAnnotationTest do
 
   alias NativeElixirPdfUtilities.{Forms, HtmlToPdf, Render}
   alias NativeElixirPdfUtilities.Pdf.{IncrementalWriter, Reader}
-  alias NativeElixirPdfUtilities.TestSupport.Paths
+  alias NativeElixirPdfUtilities.TestSupport.{Paths, PdfVisualCompare}
   alias NativeElixirPdfUtilities.Validators.{RenderAnnotationValidator, StampValidator}
 
   @stamp %{
@@ -37,15 +37,66 @@ defmodule NativeElixirPdfUtilities.RenderAnnotationTest do
   end
 
   test "NoRotate keeps the upper left corner fixed and Print alone does not hide a widget" do
-    assert {:ok, [{_, matrix}]} = placements(document([Map.put(@widget, "F", 16 + 4)], 90))
-    assert matrix == [0, 4, -4, 0, 40, 30]
+    for flags <- [20, 21] do
+      assert {:ok, [{_, matrix}]} = placements(document([Map.put(@widget, "F", flags)], 90))
+      assert matrix == [0, 4, -4, 0, 40, 30]
+    end
+  end
+
+  test "Invisible suppresses unhandled custom annotations only" do
+    for subtype <-
+          ~w(Widget Stamp Square Circle FreeText Text Highlight Redact RichMedia Projection Custom),
+        flags <- [0, 1, 2, 3, 4, 5, 6, 32, 33, 36] do
+      annotation = Map.merge(@stamp, %{"Subtype" => {:name, subtype}, "F" => flags})
+      assert {:ok, items} = placements(document([annotation]))
+      visible = flags in [0, 4] or (flags in [1, 5] and subtype != "Custom")
+      assert Enum.any?(items) == visible, "#{subtype} with /F #{flags}"
+    end
+  end
+
+  @tag :tmp_dir
+  test "standard annotations with Invisible keep their saved appearance in previews", %{
+    tmp_dir: dir
+  } do
+    pdf = document([Map.put(@stamp, "F", 5), Map.put(@widget, "F", 5)])
+    path = Path.join(dir, "annotated.pdf")
+    File.write!(path, pdf)
+
+    for scale <- [1, 2] do
+      dpi = 72 * scale
+      width = 50 * scale
+
+      [reference] =
+        PdfVisualCompare.rasterize_pdf!(pdf, dpi: dpi, artifact_dir: Path.join(dir, "reference"))
+
+      assert {:ok, png} = Render.page_file(path, 1, dpi: dpi)
+      preview = PdfVisualCompare.assert_preview!(png, reference)
+      assert {:ok, [^png]} = Render.pages(pdf, dpi: dpi)
+      assert {:ok, ^png} = Render.thumbnail(pdf, 1, width: width)
+      assert {:ok, ^png} = Render.contact_sheet(pdf, columns: 1, width: width)
+      assert {:ok, %{data: rgba}} = Render.page(pdf, 1, dpi: dpi, format: :rgba)
+
+      assert {:ok, %{data: crop}} =
+               Render.page(pdf, 1, dpi: dpi, format: :rgba, region: [10, 30, 40, 40])
+
+      for {x, rgb} <- [{15, <<255, 0, 0>>}, {35, <<0, 0, 255>>}] do
+        index = (35 * width + x) * scale
+        assert binary_part(reference.pixels, index * 3, 3) == rgb
+        assert binary_part(preview.data, index * 3, 3) == rgb
+        assert binary_part(rgba, index * 4, 4) == rgb <> <<255>>
+        assert binary_part(crop, (5 * 30 * scale + x - 10) * scale * 4, 4) == rgb <> <<255>>
+      end
+    end
+
+    assert {:ok, %{data: blank}} = Render.page(pdf, 1, annotations: false, dpi: 72, format: :rgba)
+    assert blank == :binary.copy(<<255>>, 50 * 50 * 4)
   end
 
   test "hidden artwork, empty rectangles, popups and borderless links do not paint" do
     link = %{"Subtype" => {:name, "Link"}, "Rect" => [0, 0, 1, 1]}
 
     annotations = [
-      Map.put(@stamp, "F", 1),
+      Map.merge(@stamp, %{"Subtype" => {:name, "Custom"}, "F" => 1}),
       Map.put(@stamp, "F", 2),
       Map.put(@widget, "F", 32),
       Map.put(@widget, "Rect", [0, 0, 0, 0]),
@@ -57,6 +108,7 @@ defmodule NativeElixirPdfUtilities.RenderAnnotationTest do
 
     assert {:ok, []} = placements(document(annotations))
     assert {:ok, []} = placements(document(nil))
+    assert {:ok, [_]} = placements(document([Map.put(@stamp, "F", nil)]))
   end
 
   test "a radio button can omit its Off appearance" do

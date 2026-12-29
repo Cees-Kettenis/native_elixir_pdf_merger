@@ -3,6 +3,78 @@ defmodule NativeElixirPdfUtilities.FormsTest do
   alias NativeElixirPdfUtilities.{Forms, HtmlToPdf, Text}
   alias NativeElixirPdfUtilities.Pdf.{Reader, IncrementalWriter}
 
+  test "indirect widget flags survive inspection, filling, comparison and page imports" do
+    alias NativeElixirPdfUtilities.{Compare, Merge, Render, Split, Transform}
+
+    assert {:ok, original} =
+             HtmlToPdf.render("<input name='amount' value='1234'>",
+               system_font_discovery: false,
+               page_size: {160, 50}
+             )
+
+    assert {:ok, context} = Reader.read_validated(original)
+    [{:ref, {id, gen}} = ref] = hd(context.pages).dictionary["Annots"]
+    assert {:ok, widget} = Reader.dictionary(context.document, ref)
+    next = context.document.trailer["Size"]
+
+    indirect = fn flags ->
+      assert {:ok, pdf} =
+               IncrementalWriter.write(context, [
+                 {id, gen, {:value, Map.put(widget, "F", {:ref, {next, 0}})}},
+                 {next, 0, {:value, flags}}
+               ])
+
+      pdf
+    end
+
+    assert {:ok, visible} = Render.page(original, 1)
+    assert {:ok, blank} = Render.page(original, 1, annotations: false)
+    refute visible == blank
+
+    for flags <- [4, 5, 6, 33] do
+      pdf = indirect.(flags)
+      hidden? = flags in [6, 33]
+      expected = if hidden?, do: blank, else: visible
+      assert {:ok, [%{value: "1234"}]} = Forms.fields(pdf)
+      assert {:ok, %{complete?: true, changed?: ^hidden?}} = Compare.compare(original, pdf)
+      assert {:ok, flat} = Forms.flatten(pdf)
+      assert {:ok, []} = Forms.fields(flat)
+      assert {:ok, ^expected} = Render.page(flat, 1)
+      assert {:ok, merged} = Merge.merge([pdf])
+      assert {:ok, [split]} = Split.by_page(pdf)
+      assert {:ok, picked} = Transform.pick_pages(pdf, [1])
+
+      for copy <- [pdf, merged, split, picked] do
+        assert {:ok, [%{value: "1234"}]} = Forms.fields(copy)
+        assert {:ok, ^expected} = Render.page(copy, 1)
+      end
+
+      assert {:ok, filled} = Forms.fill(pdf, %{"amount" => "5678"})
+      assert {:ok, [%{value: "5678"}]} = Forms.fields(filled)
+      assert {:ok, updated} = Render.page(filled, 1)
+
+      if hidden? do
+        assert updated == blank
+      else
+        refute updated in [blank, visible]
+      end
+
+      assert {:ok, after_fill} = Forms.flatten(filled)
+      assert {:ok, ^updated} = Render.page(after_fill, 1)
+    end
+
+    invalid = indirect.(-1)
+    assert {:error, {:invalid_form, %{stage: :forms}}} = Forms.fields(invalid)
+    assert {:error, {:invalid_pdf_input, %{stage: :annotations}}} = Render.page(invalid, 1)
+
+    cyclic = indirect.({:ref, {next, 0}})
+
+    for result <- [Forms.fields(cyclic), Render.page(cyclic, 1)] do
+      assert {:error, {:invalid_pdf_input, %{stage: :resolution, message: message}}} = result
+      assert message =~ "cycle"
+    end
+  end
+
   test "quoted Unicode field names stay distinct after reopening the PDF" do
     name = "\u0301A"
     value = "Ada\u0600"

@@ -12,6 +12,60 @@ defmodule NativeElixirPdfUtilities.Validators.PdfAnnotationValidator do
   @text_keys ~w(Contents NM M T Subj RC DS State StateModel OverlayText TU TM)
   @pdf20_annotation_keys ~w(BM Lang ca)
 
+  # ISO 32000-1 §12.5.6, Table 169, plus the PDF 2.0 annotation types.
+  @standard_subtypes Enum.map(
+                       ~w(Text Link FreeText Line Square Circle Polygon PolyLine Highlight Underline
+                          Squiggly StrikeOut Stamp Caret Ink Popup FileAttachment Sound Movie Widget
+                          Screen PrinterMark TrapNet Watermark 3D Redact RichMedia Projection),
+                       &{:name, &1}
+                     )
+
+  @doc "Resolves annotation /F flags, including indirect integers, before testing visibility."
+  @spec flags(PdfValidator.document(), map(), :render | :widget | :retained) ::
+          {:ok, non_neg_integer()} | {:error, Diagnostics.detailed_error()}
+  def flags(document, annotation, usage) do
+    # Direct integers need no reference-resolution cache.
+    result =
+      case Map.get(annotation, "F", 0) do
+        {:ref, _} = ref -> PdfValidator.resolve(document, ref)
+        flags -> {:ok, flags}
+      end
+
+    with {:ok, flags} <- result do
+      cond do
+        is_integer(flags) and flags >= 0 ->
+          {:ok, flags}
+
+        # Widget inspection rejects explicit null. Other optional entries default to zero.
+        is_nil(flags) and usage != :widget ->
+          {:ok, 0}
+
+        usage == :render ->
+          Diagnostics.error(
+            :annotations,
+            :invalid_pdf_input,
+            "annotation /F must be a non-negative integer"
+          )
+
+        true ->
+          Diagnostics.error(
+            :forms,
+            :invalid_form,
+            "annotation must have non-negative integer F flags"
+          )
+      end
+    end
+  end
+
+  @doc "Screen visibility under ISO 32000-1 §12.5.3, Table 165. Print is independent."
+  @spec hidden_on_screen?(PdfValidator.value(), non_neg_integer()) :: boolean()
+  def hidden_on_screen?(subtype, flags) do
+    # Hidden and NoView always suppress paint. Invisible applies only to
+    # nonstandard subtypes, for which we have no custom annotation handler.
+    Bitwise.band(flags, 2 + 32) != 0 or
+      (Bitwise.band(flags, 1) != 0 and subtype not in @standard_subtypes)
+  end
+
   @doc "Checks target-version requirements on annotations that survive a rebuild."
   @spec validate_for_target(
           PdfValidator.document(),
