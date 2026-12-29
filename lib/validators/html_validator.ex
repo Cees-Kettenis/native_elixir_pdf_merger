@@ -11,6 +11,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
   alias NativeElixirPdfUtilities.HtmlToPdf.Font
   alias NativeElixirPdfUtilities.HtmlToPdf.CounterStyle
   alias NativeElixirPdfUtilities.HtmlToPdf.RenderCache
+  alias NativeElixirPdfUtilities.Validators.CollectionValidator
   alias NativeElixirPdfUtilities.Validators.PageGeometryValidator
   alias NativeElixirPdfUtilities.Validators.MimeValidator
   alias NativeElixirPdfUtilities.Validators.FontValidator
@@ -108,8 +109,6 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
     :assets,
     :asset_resolver,
     :stylesheets,
-    :print_viewport,
-    :image_selection_density,
     :default_font,
     :fonts,
     :system_font_discovery,
@@ -124,6 +123,14 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
     :unsupported_glyphs,
     :compress_streams,
     :subset_fonts
+  ]
+  @private_link_options [
+    :__link_context__,
+    :__document_url_context__,
+    :link_scope,
+    :link_expected_targets,
+    :link_document_targets,
+    :html_target
   ]
   @furniture_keys [:header, :footer]
   @variant_keys [:default, :first, :odd, :even]
@@ -1619,6 +1626,18 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
     end
   end
 
+  @doc "Checks the public option list before normalizing caller-supplied font configurations."
+  @spec prepare_render_request(term(), term()) ::
+          {:ok, keyword()} | {:error, Diagnostics.detailed_error()}
+  def prepare_render_request(html, opts) do
+    with {:ok, _html} <- validate_html_source(html),
+         :ok <- validate_render_option_keys(opts),
+         fonts = Font.normalize_options(opts),
+         :ok <- validate_render_option_values(opts, fonts) do
+      fonts
+    end
+  end
+
   @doc false
   @spec validate_render_request(term(), term(), term()) ::
           :ok | {:error, {atom(), Diagnostics.diagnostic()}}
@@ -1636,20 +1655,37 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
     validate_render_options(opts, font_options_result)
   end
 
+  @doc "Checks writer option names, leaving internal link keys to the specific provenance diagnostic."
+  @spec validate_writer_option_keys(term()) :: :ok | {:error, Diagnostics.detailed_error()}
+  def validate_writer_option_keys(opts) do
+    case CollectionValidator.options(opts, @render_option_keys ++ @private_link_options) do
+      {:ok, _} ->
+        :ok
+
+      :invalid ->
+        Diagnostics.error(:pdf, :invalid_pdf_input, "PDF writer options must be a keyword list",
+          operation: :write_pdf,
+          module: __MODULE__
+        )
+
+      _ ->
+        Diagnostics.error(
+          :options,
+          :invalid_options,
+          "PDF writer options must use unique supported keys",
+          operation: :write_pdf,
+          module: __MODULE__
+        )
+    end
+  end
+
   @doc false
   @spec validate_pdf_output_options(keyword()) ::
           :ok | {:error, {atom(), Diagnostics.diagnostic()}}
   def validate_pdf_output_options(opts) do
     private_option =
       Enum.find(
-        [
-          :__link_context__,
-          :__document_url_context__,
-          :link_scope,
-          :link_expected_targets,
-          :link_document_targets,
-          :html_target
-        ],
+        @private_link_options,
         &Keyword.has_key?(opts, &1)
       )
 
@@ -3793,8 +3829,12 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
 
   @doc false
   @spec preprocess_html(String.t()) :: String.t()
-  def preprocess_html(html) do
-    if String.contains?(html, "\r"), do: String.replace(html, ~r/\r\n?/, "\n"), else: html
+  def preprocess_html(html), do: normalize_line_breaks(html)
+
+  @doc "Converts CR and CRLF to LF for layout without changing the stored field value."
+  @spec normalize_line_breaks(String.t()) :: String.t()
+  def normalize_line_breaks(text) do
+    if String.contains?(text, "\r"), do: String.replace(text, ~r/\r\n?/, "\n"), else: text
   end
 
   @doc false
@@ -7234,38 +7274,43 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
   end
 
   defp validate_render_options(opts, font_options_result) do
-    case Keyword.keyword?(opts) do
-      true ->
-        unknown =
-          opts
-          |> Keyword.keys()
-          |> Enum.reject(&(&1 in @render_option_keys))
-          |> Enum.uniq()
-          |> Enum.sort()
+    with :ok <- validate_render_option_keys(opts),
+         do: validate_render_option_values(opts, font_options_result)
+  end
 
-        case unknown do
-          [] ->
-            with {:ok, _target} <-
-                   NativeElixirPdfUtilities.Validators.PdfVersionValidator.target(opts),
-                 {:ok, _mode} <-
-                   NativeElixirPdfUtilities.Validators.HtmlFormValidator.prepare_mode(
-                     Keyword.get(opts, :forms, :interactive),
-                     :options
-                   ),
-                 :ok <- validate_tagging_options(opts),
-                 do: validate_style_options(opts, font_options_result)
+  defp validate_render_option_keys(opts) do
+    case CollectionValidator.options(opts, @render_option_keys) do
+      {:ok, _} ->
+        :ok
 
-          unknown ->
-            Diagnostics.error(
-              :options,
-              :invalid_options,
-              "render options contain unsupported keys: #{inspect(unknown)}"
-            )
-        end
+      {:unknown, unknown} ->
+        Diagnostics.error(
+          :options,
+          :invalid_options,
+          "render options contain unsupported keys: #{inspect(unknown)}"
+        )
 
-      false ->
+      :invalid_keys ->
+        Diagnostics.error(
+          :options,
+          :invalid_options,
+          "render options must use unique supported keys"
+        )
+
+      :invalid ->
         Diagnostics.error(:options, :invalid_options, "render options must be a keyword list")
     end
+  end
+
+  defp validate_render_option_values(opts, font_options_result) do
+    with {:ok, _target} <- NativeElixirPdfUtilities.Validators.PdfVersionValidator.target(opts),
+         {:ok, _mode} <-
+           NativeElixirPdfUtilities.Validators.HtmlFormValidator.prepare_mode(
+             Keyword.get(opts, :forms, :interactive),
+             :options
+           ),
+         :ok <- validate_tagging_options(opts),
+         do: validate_style_options(opts, font_options_result)
   end
 
   defp validate_tagging_options(opts) do

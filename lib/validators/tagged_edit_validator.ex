@@ -2,10 +2,10 @@ defmodule NativeElixirPdfUtilities.Validators.TaggedEditValidator do
   @moduledoc false
 
   alias NativeElixirPdfUtilities.{Diagnostics, Limits}
-  alias NativeElixirPdfUtilities.Pdf.InfoCodec
 
   alias NativeElixirPdfUtilities.Validators.{
     IncrementalValidator,
+    InfoValidator,
     PdfTreeValidator,
     TaggedStructureValidator,
     PdfValidator
@@ -71,11 +71,10 @@ defmodule NativeElixirPdfUtilities.Validators.TaggedEditValidator do
          {:ok, [child]} <- children(doc, node),
          {:ok, %{"Type" => {:name, "OBJR"}, "Obj" => ^ref}} <- PdfValidator.resolve(doc, child),
          {:ok, alt} <- PdfValidator.resolve(doc, node["Alt"]),
-         {:ok, prior} <- PdfValidator.resolve(doc, before["Contents"]) do
-      alt = description(alt, ctx.declaration.version)
-      prior = description(prior, ctx.declaration.version)
-      contents = description(edited["Contents"], ctx.declaration.version)
-
+         {:ok, prior} <- PdfValidator.resolve(doc, before["Contents"]),
+         {:ok, alt} <- description(alt, ctx.declaration.version),
+         {:ok, prior} <- description(prior, ctx.declaration.version),
+         {:ok, contents} <- description(edited["Contents"], ctx.declaration.version) do
       cond do
         alt != "" and alt == prior and contents != "" ->
           with :ok <- permit_structure_revision(ctx),
@@ -100,10 +99,11 @@ defmodule NativeElixirPdfUtilities.Validators.TaggedEditValidator do
 
   defp description(value, version) do
     with {kind, bytes} when kind in [:string, :hex] <- value,
-         {:ok, text} <- InfoCodec.decode_text_for_version(bytes, version) do
-      String.trim(text)
+         {:ok, text} <- InfoValidator.decode_metadata_text(bytes, version) do
+      {:ok, String.trim(text)}
     else
-      _ -> ""
+      {:error, _} = error -> error
+      _ -> {:ok, ""}
     end
   end
 
@@ -174,8 +174,9 @@ defmodule NativeElixirPdfUtilities.Validators.TaggedEditValidator do
           :ok
 
         %{} ->
-          with {:ok, uri} <- PdfValidator.resolve(doc, ns["NS"]) do
-            if description(uri, {2, 0}) in ["http://iso.org/pdf2/ssn", "http://iso.org/pdf/ssn"],
+          with {:ok, uri} <- PdfValidator.resolve(doc, ns["NS"]),
+               {:ok, namespace} <- description(uri, {2, 0}) do
+            if namespace in ["http://iso.org/pdf2/ssn", "http://iso.org/pdf/ssn"],
               do: :ok,
               else: unsupported("the Document element uses a custom structure namespace")
           end

@@ -6,6 +6,7 @@ defmodule NativeElixirPdfUtilities.Validators.FormTextValidator do
 
   alias NativeElixirPdfUtilities.Validators.{
     FormActionValidator,
+    InfoValidator,
     PdfValidator,
     PdfVersionValidator
   }
@@ -119,13 +120,10 @@ defmodule NativeElixirPdfUtilities.Validators.FormTextValidator do
         {kind, <<0xEF, 0xBB, 0xBF, _::binary>> = bytes} when kind in [:hex, :string] ->
           PdfValidator.charge_reader_budget(:max_work, byte_size(bytes))
 
-          case InfoCodec.decode_text_for_version(bytes, source) do
-            {:ok, text} ->
-              PdfValidator.charge_reader_budget(:max_decoded_bytes, byte_size(text))
-              {:ok, InfoCodec.encode_text(text)}
-
-            :error ->
-              invalid("invalid source text encoding in field /#{key}")
+          case InfoValidator.decode_metadata_text(bytes, source) do
+            {:ok, text} -> {:ok, InfoCodec.encode_text(text)}
+            :error -> invalid("invalid source text encoding in field /#{key}")
+            error -> error
           end
 
         values when is_list(values) and depth > 0 ->

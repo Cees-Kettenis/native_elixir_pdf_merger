@@ -8,6 +8,7 @@ defmodule NativeElixirPdfUtilities.Validators.AssemblyFormValidator do
     FormActionValidator,
     FormTextValidator,
     FormValidator,
+    MergeValidator,
     PdfValidator,
     PdfVersionValidator
   }
@@ -276,7 +277,7 @@ defmodule NativeElixirPdfUtilities.Validators.AssemblyFormValidator do
           |> Enum.map_reduce(MapSet.new(Map.keys(counts)), fn {roots, index}, used ->
             Enum.reduce(Enum.sort(roots), {%{}, used}, fn name, {renames, used} ->
               if counts[name] > 1 do
-                chosen = available_name("#{name}_#{index}", used, 1)
+                chosen = MergeValidator.available_name(name, index, used, :field)
                 {Map.put(renames, name, chosen), MapSet.put(used, chosen)}
               else
                 {renames, used}
@@ -309,15 +310,6 @@ defmodule NativeElixirPdfUtilities.Validators.AssemblyFormValidator do
     else
       {:ok, inputs}
     end
-  end
-
-  defp available_name(base, used, attempt) do
-    PdfValidator.charge_reader_budget(:max_work, 1)
-    candidate = if attempt == 1, do: base, else: "#{base}_#{attempt}"
-
-    if MapSet.member?(used, candidate),
-      do: available_name(base, used, attempt + 1),
-      else: candidate
   end
 
   defp prepare_input_actions(input, renames, target, all_fields) do
@@ -379,13 +371,9 @@ defmodule NativeElixirPdfUtilities.Validators.AssemblyFormValidator do
     with {:ok, value} <- PdfValidator.resolve(document, entry) do
       case value do
         {kind, bytes} when kind in [:string, :hex] ->
-          PdfValidator.charge_reader_budget(:max_work, byte_size(bytes))
-
-          with {:ok, name} <- InfoCodec.decode_text_for_version(bytes, target) do
+          with {:ok, name} <- FormActionValidator.target_name(bytes, target) do
             replacement = renamed_name(name, renames)
             {:ok, if(replacement == name, do: entry, else: InfoCodec.encode_text(replacement))}
-          else
-            :error -> invalid("invalid text encoding in named form action target")
           end
 
         entries when is_list(entries) and allow_array ->

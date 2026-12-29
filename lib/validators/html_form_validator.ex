@@ -337,7 +337,8 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
                   value = item.textarea_value
 
                   placeholder =
-                    Map.get(item.attributes, "placeholder", "") |> String.replace(~r/\r\n?/, "\n")
+                    Map.get(item.attributes, "placeholder", "")
+                    |> HtmlValidator.normalize_line_breaks()
 
                   Map.merge(state, %{
                     value: value,
@@ -1542,7 +1543,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
               item,
               :textarea_value,
               Enum.map_join(node.children, &Map.get(&1, :text, ""))
-              |> String.replace(~r/\r\n?/, "\n")
+              |> HtmlValidator.normalize_line_breaks()
             ),
           else: item
 

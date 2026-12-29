@@ -10,7 +10,7 @@ defmodule NativeElixirPdfUtilities.Forms do
   Existing PDFs accept `password:`. Certified PDFs permit incremental fills
   where DocMDP, FieldMDP, and password permissions allow them. XFA is unsupported.
   """
-  alias NativeElixirPdfUtilities.Diagnostics
+  alias NativeElixirPdfUtilities.{Diagnostics, Operation}
   alias NativeElixirPdfUtilities.Pdf.{FormWriter, IncrementalWriter, Reader}
 
   alias NativeElixirPdfUtilities.Validators.{
@@ -26,26 +26,23 @@ defmodule NativeElixirPdfUtilities.Forms do
   @spec fields(binary(), keyword()) ::
           {:ok, [map()]} | {:error, {atom(), Diagnostics.diagnostic()}}
   def fields(pdf, opts \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :fields, fn ->
-      result =
-        with {:ok, opts} <- ProtectionValidator.input_options(opts),
-             {:ok, context} <- Reader.read_context(pdf, opts[:password]),
-             {:ok, form} <- FormValidator.inspect_document(context) do
-          {:ok,
-           Enum.map(form.fields, fn field ->
-             field
-             |> Map.take([:name, :type, :value, :read_only, :choices])
-             |> Map.put(:widgets, Enum.map(field.widgets, &Map.take(&1, [:page, :rect])))
-             |> Map.put(
-               :export_values,
-               Enum.flat_map(field.widgets, & &1.states)
-               |> Enum.reject(&(&1 == "Off"))
-               |> Enum.uniq()
-             )
-           end)}
-        end
-
-      own_error(result, :fields)
+    Operation.run_with_context(__MODULE__, :fields, fn ->
+      with {:ok, opts} <- ProtectionValidator.input_options(opts),
+           {:ok, context} <- Reader.read_context(pdf, opts[:password]),
+           {:ok, form} <- FormValidator.inspect_document(context) do
+        {:ok,
+         Enum.map(form.fields, fn field ->
+           field
+           |> Map.take([:name, :type, :value, :read_only, :choices])
+           |> Map.put(:widgets, Enum.map(field.widgets, &Map.take(&1, [:page, :rect])))
+           |> Map.put(
+             :export_values,
+             Enum.flat_map(field.widgets, & &1.states)
+             |> Enum.reject(&(&1 == "Off"))
+             |> Enum.uniq()
+           )
+         end)}
+      end
     end)
   end
 
@@ -61,44 +58,41 @@ defmodule NativeElixirPdfUtilities.Forms do
   @spec fill(binary(), map(), keyword()) ::
           {:ok, binary()} | {:error, {atom(), Diagnostics.diagnostic()}}
   def fill(pdf, values, opts \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :fill, fn ->
-      result =
-        with {:ok, opts, target} <- FormValidator.options(opts, :fill),
-             {:ok, values} <- FormValidator.prepare_values(values),
-             {:ok, context} <- Reader.read_context(pdf, Map.get(opts, :password)),
-             context =
-               Map.put(
-                 context,
-                 :protection_edit,
-                 if(Map.get(opts, :flatten, false),
-                   do: :modify,
-                   else: {:fill_forms, Map.keys(values)}
-                 )
-               ),
-             {:ok, form} <- FormValidator.inspect_document(context),
-             {:ok, fields} <- FormValidator.prepare_write(context, form, values, opts, :fill) do
-          case fields do
-            [] ->
-              IncrementalWriter.write(context, [], target)
+    Operation.run_with_context(__MODULE__, :fill, fn ->
+      with {:ok, opts, target} <- FormValidator.options(opts, :fill),
+           {:ok, values} <- FormValidator.prepare_values(values),
+           {:ok, context} <- Reader.read_context(pdf, Map.get(opts, :password)),
+           context =
+             Map.put(
+               context,
+               :protection_edit,
+               if(Map.get(opts, :flatten, false),
+                 do: :modify,
+                 else: {:fill_forms, Map.keys(values)}
+               )
+             ),
+           {:ok, form} <- FormValidator.inspect_document(context),
+           {:ok, fields} <- FormValidator.prepare_write(context, form, values, opts, :fill) do
+        case fields do
+          [] ->
+            IncrementalWriter.write(context, [], target)
 
-            _ ->
-              target = IncrementalValidator.effective_target(context, target)
+          _ ->
+            target = IncrementalValidator.effective_target(context, target)
 
-              with {:ok, updated} <- FormWriter.fill(context, form, fields, target) do
-                if Map.get(opts, :flatten, false),
-                  do:
-                    flatten_fields(
-                      updated,
-                      [fields: Map.keys(values)] ++
-                        Map.to_list(Map.take(opts, [:pdf_version, :password])),
-                      &Reader.read_admitted/2
-                    ),
-                  else: {:ok, updated}
-              end
-          end
+            with {:ok, updated} <- FormWriter.fill(context, form, fields, target) do
+              if Map.get(opts, :flatten, false),
+                do:
+                  flatten_fields(
+                    updated,
+                    [fields: Map.keys(values)] ++
+                      Map.to_list(Map.take(opts, [:pdf_version, :password])),
+                    &Reader.read_admitted/2
+                  ),
+                else: {:ok, updated}
+            end
         end
-
-      own_error(result, :fill)
+      end
     end)
   end
 
@@ -116,8 +110,8 @@ defmodule NativeElixirPdfUtilities.Forms do
   @spec flatten(binary(), keyword()) ::
           {:ok, binary()} | {:error, {atom(), Diagnostics.diagnostic()}}
   def flatten(pdf, opts \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :flatten, fn ->
-      own_error(flatten_fields(pdf, opts, &Reader.read_context/2), :flatten)
+    Operation.run_with_context(__MODULE__, :flatten, fn ->
+      flatten_fields(pdf, opts, &Reader.read_context/2)
     end)
   end
 
@@ -142,16 +136,6 @@ defmodule NativeElixirPdfUtilities.Forms do
             FormWriter.flatten(context, form, fields, placements, target, structure)
           end
       end
-    end
-  end
-
-  defp own_error(result, operation) do
-    case result do
-      {:error, {reason, diagnostic}} ->
-        {:error, {reason, Map.merge(diagnostic, %{module: __MODULE__, operation: operation})}}
-
-      success ->
-        success
     end
   end
 end

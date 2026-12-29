@@ -2,11 +2,12 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
   @moduledoc false
   import Bitwise
   alias NativeElixirPdfUtilities.{Diagnostics, Limits}
-  alias NativeElixirPdfUtilities.HtmlToPdf.Font
-  alias NativeElixirPdfUtilities.Pdf.InfoCodec
+  alias NativeElixirPdfUtilities.HtmlToPdf.{Font, UnicodeGrapheme}
+  alias NativeElixirPdfUtilities.Validators.{HtmlValidator, InfoValidator}
   alias NativeElixirPdfUtilities.Validators.IncrementalValidator
   alias NativeElixirPdfUtilities.Validators.PdfVersionValidator
   alias NativeElixirPdfUtilities.Validators.PdfAnnotationValidator
+  alias NativeElixirPdfUtilities.Validators.PdfPageGeometryValidator
   alias NativeElixirPdfUtilities.Validators.PdfValidator
   alias NativeElixirPdfUtilities.Validators.FormInspectionValidator
   alias NativeElixirPdfUtilities.Validators.CollectionValidator
@@ -49,7 +50,7 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
   @spec password_display_text(String.t(), :style | :forms) ::
           {:ok, String.t()} | {:error, {atom(), Diagnostics.diagnostic()}}
   def password_display_text(value, stage \\ :forms) do
-    count = String.length(value)
+    count = UnicodeGrapheme.count(value)
     # Bound the rendered bytes before allocating the grapheme masks. Form writes
     # also reserve aggregate appearance bytes before reaching this helper.
     if count * byte_size("•") <= Limits.get(:max_output_bytes) do
@@ -120,28 +121,26 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
         do: [:flatten, :appearance, :pdf_version, :password],
         else: [:fields, :pdf_version, :password]
 
-    with :ok <- validate_options(opts, operation, allowed),
+    with {:ok, supplied} <- CollectionValidator.options(opts, allowed),
+         :ok <- validate_options(supplied, operation),
          {:ok, target} <- IncrementalValidator.target(Keyword.take(opts, [:pdf_version])) do
-      {:ok, Map.new(opts), target}
+      {:ok, supplied, target}
+    else
+      {:error, _} = error -> error
+      :invalid -> error(:invalid_options, "form options must be a keyword list")
+      _ -> error(:invalid_options, "unknown or repeated form option")
     end
   end
 
-  defp validate_options(opts, operation, allowed) do
+  defp validate_options(opts, operation) do
     cond do
-      not Keyword.keyword?(opts) ->
-        error(:invalid_options, "form options must be a keyword list")
-
-      Enum.any?(Keyword.keys(opts), &(&1 not in allowed)) or
-          length(Keyword.keys(opts)) != length(Enum.uniq(Keyword.keys(opts))) ->
-        error(:invalid_options, "unknown or repeated form option")
-
-      operation == :fill and not is_boolean(Keyword.get(opts, :flatten, false)) ->
+      operation == :fill and not is_boolean(Map.get(opts, :flatten, false)) ->
         error(:invalid_options, "flatten must be a boolean")
 
-      operation == :fill and Keyword.get(opts, :appearance, :fit) not in [:fit, :source] ->
+      operation == :fill and Map.get(opts, :appearance, :fit) not in [:fit, :source] ->
         error(:invalid_options, "appearance must be :fit or :source")
 
-      operation == :flatten and Keyword.get(opts, :fields, :all) != :all ->
+      operation == :flatten and Map.get(opts, :fields, :all) != :all ->
         with {:ok, count} <-
                CollectionValidator.bounded_length(opts[:fields], Limits.get(:max_entries)),
              true <- Enum.all?(opts[:fields], &is_binary/1),
@@ -591,11 +590,11 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
     if (flags &&& 16) == 0 do
       {:ok, nil, rect}
     else
-      case PdfValidator.resolve(document, page.rotate || 0) do
-        {:ok, degrees} when is_integer(degrees) and rem(degrees, 90) == 0 ->
-          rotated_frame(Integer.mod(degrees, 360), rect)
+      case PdfPageGeometryValidator.rotation(document, page.rotate) do
+        {:ok, degrees} ->
+          rotated_frame(Integer.mod(degrees || 0, 360), rect)
 
-        {:ok, _} ->
+        :error ->
           error(:invalid_form, "NoRotate requires a page rotation in multiples of 90 degrees")
 
         failure ->
@@ -713,7 +712,7 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
               with {:ok, dictionary} <- PdfValidator.dictionary(document, ref),
                    {:ok, partial_value} <-
                      PdfValidator.optional_entry(document, dictionary, "T", {:string, ""}),
-                   {:ok, partial} <- text(partial_value, state.version),
+                   {:ok, partial} <- text(partial_value, state.version, "T"),
                    {:ok, kids} <- PdfValidator.resolve(document, Map.get(dictionary, "Kids", [])),
                    true <-
                      is_list(kids) and
@@ -797,7 +796,14 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
     if bytes > Limits.get(:max_input_bytes) do
       error(:resource_limit_exceeded, "field name exceeds max_input_bytes")
     else
-      with :ok <- FormInspectionValidator.reserve(:max_decoded_bytes, bytes, partial) do
+      # The decoder charged the partial name. Only the inherited prefix and
+      # separator add bytes to this field's fully qualified name.
+      with :ok <-
+             FormInspectionValidator.reserve(
+               :max_decoded_bytes,
+               bytes - byte_size(partial),
+               partial
+             ) do
         {:ok, Enum.reject([prefix, partial], &(&1 == "")) |> Enum.join(".")}
       end
     end
@@ -867,13 +873,7 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
               _ ->
                 :unsupported
             end),
-         {:ok, value} <- read_value(document, Map.get(effective, "V"), type, version),
-         :ok <-
-           FormInspectionValidator.reserve(
-             :max_decoded_bytes,
-             if(is_binary(value), do: byte_size(value), else: 0),
-             name
-           ) do
+         {:ok, value} <- read_value(document, Map.get(effective, "V"), type, version, name) do
       value = if type == :checkbox, do: value not in [nil, "Off"], else: value
 
       {:ok,
@@ -1013,15 +1013,9 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
                   text -> {text, text}
                 end),
              {:ok, export} <- PdfValidator.resolve(document, export),
-             {:ok, export} <- text(export, version),
+             {:ok, export} <- text(export, version, "Opt"),
              {:ok, display} <- PdfValidator.resolve(document, display),
-             {:ok, display} <- text(display, version),
-             :ok <-
-               FormInspectionValidator.reserve(
-                 :max_decoded_bytes,
-                 byte_size(export) + byte_size(display),
-                 "Opt"
-               ) do
+             {:ok, display} <- text(display, version, "Opt") do
           {:cont, {:ok, [%{value: export, label: display} | choices]}}
         else
           failure -> {:halt, failure}
@@ -1037,7 +1031,7 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
     end
   end
 
-  defp read_value(document, value, type, version) do
+  defp read_value(document, value, type, version, name) do
     case {type, value} do
       {:signature, value} when is_nil(value) or is_map(value) ->
         {:ok, value}
@@ -1048,7 +1042,7 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
 
       {:text, entry} ->
         with {:ok, resolved} <- PdfValidator.resolve_text_or_stream(document, entry) do
-          if is_nil(resolved), do: {:ok, nil}, else: text(resolved, version)
+          if is_nil(resolved), do: {:ok, nil}, else: text(resolved, version, name)
         end
 
       _ ->
@@ -1058,20 +1052,16 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
               {:ok, nil}
 
             {type, {:name, value}} when type in [:checkbox, :radio, :pushbutton, :unsupported] ->
-              {:ok, value}
+              with :ok <-
+                     FormInspectionValidator.reserve(:max_decoded_bytes, byte_size(value), name),
+                   do: {:ok, value}
 
             {:choice, values} when is_list(values) ->
               Enum.reduce_while(values, {:ok, []}, fn value, {:ok, acc} ->
                 with :ok <-
                        FormInspectionValidator.reserve(:max_entries, 1, "V"),
                      {:ok, value} <- PdfValidator.resolve(document, value),
-                     {:ok, value} <- text(value, version),
-                     :ok <-
-                       FormInspectionValidator.reserve(
-                         :max_decoded_bytes,
-                         byte_size(value),
-                         "V"
-                       ) do
+                     {:ok, value} <- text(value, version, "V") do
                   {:cont, {:ok, [value | acc]}}
                 else
                   failure -> {:halt, failure}
@@ -1086,7 +1076,7 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
               {:ok, value}
 
             {type, value} when type in [:choice, :pushbutton, :unsupported] ->
-              text(value, version)
+              text(value, version, name)
 
             _ ->
               error(:invalid_form, "field V value does not match its #{type} field type")
@@ -1095,12 +1085,18 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
     end
   end
 
-  defp text(value, version) do
+  defp text(value, version, source) do
     case value do
       {kind, bytes} when kind in [:string, :hex] ->
-        case InfoCodec.decode_text_for_version(bytes, version) do
-          {:ok, text} -> {:ok, text}
-          :error -> error(:invalid_form, "form text encoding is invalid")
+        case InfoValidator.decode_metadata_text(bytes, version) do
+          {:ok, text} ->
+            {:ok, text}
+
+          :error ->
+            error(:invalid_form, "form text encoding is invalid")
+
+          {:error, {reason, diagnostic}} ->
+            Diagnostics.error(:forms, reason, diagnostic.message, source: source)
         end
 
       _ ->
@@ -1194,7 +1190,7 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
           not is_nil(max_length) and (not is_integer(max_length) or max_length < 0) ->
             error(:invalid_form, "MaxLen must be a non-negative integer")
 
-          is_integer(max_length) and String.length(value) > max_length ->
+          is_integer(max_length) and UnicodeGrapheme.count(value) > max_length ->
             error(:invalid_form_value, "text exceeds the field MaxLen")
 
           (field.flags &&& 4096) == 0 and String.contains?(value, ["\r", "\n"]) ->
@@ -1289,7 +1285,7 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
       case {operation, field.type} do
         {:fill, :text} ->
           if (field.flags &&& 8192) != 0,
-            do: String.length(value) * byte_size("•"),
+            do: UnicodeGrapheme.count(value) * byte_size("•"),
             else: byte_size(value)
 
         {:fill, :choice} ->
@@ -1363,8 +1359,8 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
 
               lines =
                 if cells,
-                  do: String.graphemes(text),
-                  else: String.split(String.replace(text, "\r\n", "\n"), "\n")
+                  do: UnicodeGrapheme.graphemes(text),
+                  else: String.split(HtmlValidator.normalize_line_breaks(text), "\n")
 
               max_width =
                 Enum.map(lines, &Font.text_width(&1, font, 1.0)) |> Enum.max(fn -> 0 end)

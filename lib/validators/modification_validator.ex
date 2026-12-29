@@ -2,9 +2,15 @@ defmodule NativeElixirPdfUtilities.Validators.ModificationValidator do
   @moduledoc false
 
   alias NativeElixirPdfUtilities.Diagnostics
-  alias NativeElixirPdfUtilities.Pdf.{InfoCodec, Reader}
+  alias NativeElixirPdfUtilities.Pdf.Reader
   alias NativeElixirPdfUtilities.Tokenizer
-  alias NativeElixirPdfUtilities.Validators.{FormValidator, PdfValidator, ProtectionValidator}
+
+  alias NativeElixirPdfUtilities.Validators.{
+    FormValidator,
+    InfoValidator,
+    PdfValidator,
+    ProtectionValidator
+  }
 
   @doc false
   @spec validate(map(), atom() | {atom(), list()}) :: :ok | {:error, Diagnostics.detailed_error()}
@@ -356,9 +362,10 @@ defmodule NativeElixirPdfUtilities.Validators.ModificationValidator do
             with {:ok, {kind, bytes}} when kind in [:string, :hex] <-
                    PdfValidator.resolve(document, field),
                  {:ok, name} when name != "" <-
-                   InfoCodec.decode_text_for_version(bytes, context.declaration.version) do
+                   InfoValidator.decode_metadata_text(bytes, context.declaration.version) do
               {:cont, {:ok, [name | names]}}
             else
+              {:error, {:resource_limit_exceeded, _}} = error -> {:halt, error}
               _ -> {:halt, rejected("signed PDF contains a malformed FieldMDP field name")}
             end
           end)

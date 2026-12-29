@@ -17,6 +17,19 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.UnicodeGrapheme do
     if Regex.match?(@ascii, text), do: String.graphemes(text), else: segments(text, [])
   end
 
+  @doc "Counts Unicode 17 graphemes without allocating a list of all segments."
+  @spec count(String.t()) :: non_neg_integer()
+  def count(text) do
+    if Regex.match?(@ascii, text), do: String.length(text), else: count(text, 0)
+  end
+
+  defp count(text, total) do
+    case next(text) do
+      nil -> total
+      {_, tail} -> count(tail, total + 1)
+    end
+  end
+
   @doc "Returns the first Unicode 17 extended grapheme and remaining admitted UTF-8, or nil."
   @spec next(String.t()) :: {String.t(), String.t()} | nil
   def next(text) do

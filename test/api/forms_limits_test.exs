@@ -68,6 +68,51 @@ defmodule NativeElixirPdfUtilities.FormsLimitsTest do
     assert {:ok, _} = Forms.fill(pdf, %{"secret" => "AB"})
   end
 
+  test "annotation contents and authors share the actual decoded UTF-8 allowance" do
+    alias NativeElixirPdfUtilities.{Annotations, Info, Outlines}
+    alias NativeElixirPdfUtilities.HtmlToPdf.PdfWriter
+
+    assert {:ok, pdf} = PdfWriter.render([%{size: {100, 100}, boxes: []}])
+    limits = Limits.effective()
+
+    for text <- [String.duplicate("x", 64), "é✎"] do
+      note = %{type: :text, rect: [10, 10, 25, 25], contents: text}
+      assert {:ok, annotated} = Annotations.add(pdf, 1, note)
+      assert {:ok, authored} = Annotations.add(pdf, 1, Map.put(note, :author, "A"))
+      assert {:ok, titled} = Info.put(pdf, title: text)
+      assert {:ok, bookmarked} = Outlines.put(pdf, [{text, 1}])
+
+      Limits.install(%{limits | max_decoded_bytes: byte_size(text)})
+      assert {:ok, %{title: ^text}} = Info.get(titled)
+      assert {:ok, [%{title: ^text}]} = Outlines.get(bookmarked)
+      assert {:ok, [%{contents: ^text}]} = Annotations.list(annotated)
+      assert {:error, {:resource_limit_exceeded, diagnostic}} = Annotations.list(authored)
+      assert diagnostic.operation == :list and diagnostic.module == Annotations
+      assert diagnostic.message =~ "max_decoded_bytes"
+
+      Limits.install(%{limits | max_decoded_bytes: byte_size(text) + 1})
+      assert {:ok, [%{contents: ^text, author: "A"}]} = Annotations.list(authored)
+      Limits.install(limits)
+    end
+  end
+
+  test "a tagged edit accounts for the description retained in the structure tree" do
+    alias NativeElixirPdfUtilities.Annotations
+
+    assert {:ok, source} = HtmlToPdf.render("<p>Review</p>", tagged: true, lang: "en")
+    note = %{type: :text, rect: [1, 1, 10, 10], contents: "Title"}
+    assert {:ok, pdf} = Annotations.add(source, 1, note)
+    assert {:ok, [%{reference: ref}]} = Annotations.list(pdf)
+
+    Limits.install(%{Limits.effective() | max_decoded_bytes: byte_size(note.contents)})
+    assert {:ok, [%{contents: "Title"}]} = Annotations.list(pdf)
+
+    assert {:error, {:resource_limit_exceeded, diagnostic}} =
+             Annotations.update(pdf, ref, %{contents: "Edit"})
+
+    assert diagnostic.operation == :update and diagnostic.message =~ "max_decoded_bytes"
+  end
+
   test "annotation updates propagate appearance reference limits" do
     alias NativeElixirPdfUtilities.Annotations
     alias NativeElixirPdfUtilities.HtmlToPdf.PdfWriter

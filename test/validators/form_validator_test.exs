@@ -1288,6 +1288,56 @@ defmodule NativeElixirPdfUtilities.FormValidatorGlobalStateTest do
     assert diagnostic.message =~ "appearance geometry"
   end
 
+  test "password masks and MaxLen use the same Unicode grapheme boundaries" do
+    # U+1ACF is a combining mark in Unicode 17, independently of the host runtime.
+    value = "x\u{1ACF}"
+    pdf = external_pdf(%{"Ff" => 8192, "MaxLen" => 1})
+    assert {:ok, "•"} = FormValidator.password_display_text(value)
+    assert {:ok, filled} = Forms.fill(pdf, %{"field" => value})
+    assert {:ok, [%{value: ^value}]} = Forms.fields(filled)
+    assert {:ok, flat} = Forms.flatten(filled)
+    assert {:ok, "•"} = NativeElixirPdfUtilities.Text.extract(flat)
+
+    assert {:error, {:invalid_form_value, %{stage: :forms}}} =
+             Forms.fill(pdf, %{"field" => value <> "y"})
+  end
+
+  test "form names, values and action targets admit only their decoded UTF-8 bytes" do
+    alias NativeElixirPdfUtilities.Validators.{FormActionValidator, FormTextValidator}
+
+    value = {:hex, <<0xFE, 0xFF, 0, ?é>>}
+    source = external_pdf(%{"V" => value})
+    assert {:ok, context} = Reader.read_validated(source)
+    limits = Limits.effective()
+    Limits.install(%{limits | max_decoded_bytes: byte_size("fieldé")})
+    assert {:ok, [%{name: "field", value: "é"}]} = Forms.fields(source)
+    Limits.install(%{limits | max_decoded_bytes: byte_size("fieldé") - 1})
+
+    assert {:error, {:resource_limit_exceeded, %{stage: :forms, source: "field"}}} =
+             Forms.fields(source)
+
+    utf8 = <<0xEF, 0xBB, 0xBF, "action">>
+    assert {:ok, "action"} = FormActionValidator.target_name(utf8, {2, 0})
+
+    assert {:error, {:invalid_pdf_input, %{stage: :form}}} =
+             FormActionValidator.target_name(<<0xFE, 0xFF, 1>>, {1, 7})
+
+    Limits.install(%{limits | max_decoded_bytes: 5})
+
+    assert {:error, {:resource_limit_exceeded, %{stage: :limits}}} =
+             FormActionValidator.target_name(utf8, {2, 0})
+
+    assert {:error, {:resource_limit_exceeded, %{stage: :limits}}} =
+             FormTextValidator.prepare(
+               context.document,
+               %{"T" => {:hex, utf8}},
+               %{},
+               {2, 0},
+               {1, 7},
+               []
+             )
+  end
+
   test "expanded parent names and decoded field metadata share one inspection allowance" do
     pdf = external_pdf()
     {:ok, context} = Reader.read_validated(pdf)

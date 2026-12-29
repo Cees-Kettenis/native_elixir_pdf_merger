@@ -7,6 +7,7 @@ defmodule NativeElixirPdfUtilities.Validators.AnnotationEditValidator do
   alias NativeElixirPdfUtilities.Validators.{
     CollectionValidator,
     IncrementalValidator,
+    InfoValidator,
     PdfAnnotationValidator,
     TaggedEditValidator,
     TaggedStructureValidator,
@@ -277,8 +278,7 @@ defmodule NativeElixirPdfUtilities.Validators.AnnotationEditValidator do
         {:ok, nil}
 
       {:ok, {kind, bytes}} when kind in [:string, :hex] ->
-        PdfValidator.charge_reader_budget(:max_decoded_bytes, byte_size(bytes) * 4)
-        InfoCodec.decode_text_for_version(bytes, version)
+        InfoValidator.decode_metadata_text(bytes, version)
 
       {:ok, _} ->
         :error

@@ -4,8 +4,7 @@ defmodule NativeElixirPdfUtilities.Validators.FormActionValidator do
   import Bitwise
 
   alias NativeElixirPdfUtilities.Diagnostics
-  alias NativeElixirPdfUtilities.Pdf.InfoCodec
-  alias NativeElixirPdfUtilities.Validators.PdfValidator
+  alias NativeElixirPdfUtilities.Validators.{InfoValidator, PdfValidator, PdfVersionValidator}
 
   # ResetForm and SubmitForm use the same /Fields array of fully qualified
   # names and indirect field references (ISO 32000-2, 12.7.6.2 and 12.7.6.3).
@@ -174,6 +173,25 @@ defmodule NativeElixirPdfUtilities.Validators.FormActionValidator do
     end
   end
 
+  @doc "Decodes a named field target during selection or renaming under the shared allowance."
+  @spec target_name(binary(), PdfVersionValidator.target()) ::
+          {:ok, String.t()} | {:error, Diagnostics.detailed_error()}
+  def target_name(bytes, target) do
+    PdfValidator.charge_reader_budget(:max_work, byte_size(bytes))
+
+    case InfoValidator.decode_metadata_text(bytes, target) do
+      :error ->
+        Diagnostics.error(
+          :form,
+          :invalid_pdf_input,
+          "invalid text encoding in named form action target"
+        )
+
+      result ->
+        result
+    end
+  end
+
   defp select_fields(document, {form, target, all_fields}, dictionary, flags, submit, fdf) do
     entries = result!(PdfValidator.optional_entry(document, dictionary, "Fields", nil))
 
@@ -187,18 +205,7 @@ defmodule NativeElixirPdfUtilities.Validators.FormActionValidator do
 
         case result!(PdfValidator.resolve(document, entry)) do
           {kind, bytes} when kind in [:string, :hex] ->
-            PdfValidator.charge_reader_budget(:max_work, byte_size(bytes))
-
-            case InfoCodec.decode_text_for_version(bytes, target) do
-              {:ok, name} ->
-                name
-
-              :error ->
-                fail_action!(
-                  :invalid_pdf_input,
-                  "invalid text encoding in named form action target"
-                )
-            end
+            result!(target_name(bytes, target))
 
           _ ->
             entry

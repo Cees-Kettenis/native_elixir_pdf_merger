@@ -384,6 +384,23 @@ defmodule NativeElixirPdfUtilities.FormsTest do
     end
   end
 
+  test "multiline appearances normalize line endings without changing filled values" do
+    assert {:ok, pdf} =
+             HtmlToPdf.render("<textarea name='body' rows=4>abc&#13;de</textarea>",
+               system_font_discovery: false
+             )
+
+    assert {:ok, [%{value: "abc\nde"}]} = Forms.fields(pdf)
+
+    for mode <- [:fit, :source], separator <- ["\r", "\n", "\r\n"] do
+      value = "abc" <> separator <> "de"
+      assert {:ok, filled} = Forms.fill(pdf, %{"body" => value}, appearance: mode)
+      assert {:ok, [%{value: ^value}]} = Forms.fields(filled)
+      assert {:ok, flat} = Forms.flatten(filled)
+      assert {:ok, "abc\nde"} = Text.extract(flat)
+    end
+  end
+
   test "radio groups, multiline text and choices retain their semantics" do
     html = """
     <div><input type="radio" name="contact" value="email" checked>

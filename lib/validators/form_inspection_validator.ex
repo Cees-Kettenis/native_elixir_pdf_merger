@@ -3,7 +3,7 @@ defmodule NativeElixirPdfUtilities.Validators.FormInspectionValidator do
 
   alias NativeElixirPdfUtilities.Limits
   alias NativeElixirPdfUtilities.Pdf.Reader
-  alias NativeElixirPdfUtilities.Validators.{FontValidator, PdfValidator}
+  alias NativeElixirPdfUtilities.Validators.{FontValidator, PdfValidator, ResourceBudgetValidator}
 
   @scope_key {__MODULE__, :inspection}
 
@@ -19,7 +19,7 @@ defmodule NativeElixirPdfUtilities.Validators.FormInspectionValidator do
         fun.()
 
       _ ->
-        Process.put(@scope_key, %{objects: objects, fonts: %{}, used: %{}})
+        Process.put(@scope_key, %{objects: objects, fonts: %{}})
 
         try do
           PdfValidator.with_reader_budget(fn -> FontValidator.with_budget(fun) end)
@@ -66,23 +66,7 @@ defmodule NativeElixirPdfUtilities.Validators.FormInspectionValidator do
   @spec reserve(Limits.key(), non_neg_integer(), binary() | nil) ::
           :ok | {:error, {atom(), map()}}
   def reserve(limit, amount, source \\ nil) do
-    scope = Process.get(@scope_key)
-    used = Map.get(scope.used, limit, 0) + amount
-
-    case NativeElixirPdfUtilities.Validators.ResourceBudgetValidator.reserve(
-           limit,
-           amount,
-           :forms,
-           module: __MODULE__,
-           source: source
-         ) do
-      :ok ->
-        Process.put(@scope_key, %{scope | used: Map.put(scope.used, limit, used)})
-        :ok
-
-      error ->
-        error
-    end
+    ResourceBudgetValidator.reserve(limit, amount, :forms, module: __MODULE__, source: source)
   end
 
   @doc false
