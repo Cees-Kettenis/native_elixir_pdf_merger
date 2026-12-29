@@ -12,6 +12,7 @@ defmodule NativeElixirPdfUtilities.RenderCanvasTest do
 
     png = ElixirResvg.render(svg, fonts: :none)
     expected = {:ok, %{width: 1, height: 1, data: <<255, 0, 0, 128>>}}
+    assert ElixirResvg.render_rgba(svg, fonts: :none) == expected
     assert Canvas.rgba(__MODULE__, svg, native: expected) == expected
     assert Canvas.rgba(__MODULE__, svg, native: {:error, :rgba_unavailable}, png: png) == expected
     assert Canvas.rgba(ElixirResvg, svg, fonts: :none) == expected

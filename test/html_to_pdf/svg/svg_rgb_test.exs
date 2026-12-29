@@ -21,6 +21,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.SvgRgbTest do
       {:ok, png} = SvgRasterizer.rasterize(svg, [], nil)
       {:ok, image} = PngDecoder.decode(png, nil, false)
 
+      assert ^native = ElixirResvg.render_rgb(svg, options)
       assert {:ok, ^image} = SvgRasterizer.rgb(__MODULE__, svg, [native: native] ++ options)
 
       assert {:ok, ^image} =
@@ -34,12 +35,30 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.SvgRgbTest do
     end
   end
 
+  test "fractional SVG viewports keep the fitted PNG dimensions and pixels on either axis" do
+    for {width, height, w, h} <- [{"2.5", "1", 5, 2}, {"1", "2.5", 2, 5}] do
+      svg = """
+      <svg width="#{width}" height="#{height}">
+        <rect width="1" height="1" fill="red" opacity=".5"/>
+      </svg>
+      """
+
+      assert {:ok, png} = SvgRasterizer.rasterize(svg, [scale: 2], nil)
+      assert {:ok, %{width_px: ^w, height_px: ^h} = expected} = PngDecoder.decode(png, nil, false)
+      assert {:ok, ^expected} = SvgRasterizer.decoded(svg, [scale: 2], nil)
+    end
+  end
+
   test "malformed planes and native errors do not retry the PNG renderer" do
     valid = %{width: 2, height: 1, rgb: <<0::48>>, alpha: nil}
 
     for result <- [
           {:error, :invalid_svg},
           {:ok, %{valid | width: 1, height: 2}},
+          {:ok, %{valid | width: 3, rgb: <<0::72>>}},
+          {:ok, %{valid | width: 0, rgb: <<>>}},
+          {:ok, %{valid | width: 1}},
+          {:ok, %{valid | width: 1, rgb: <<0::24>>, alpha: <<0, 0>>}},
           {:ok, %{valid | rgb: <<0>>}},
           {:ok, %{valid | alpha: <<0>>}},
           {:ok, "unexpected"}

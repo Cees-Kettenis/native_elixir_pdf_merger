@@ -184,17 +184,20 @@ defmodule NativeElixirPdfUtilities.Validators.SvgValidator do
       png_raster_budget(width, height) == :ok
   end
 
-  @doc "Checks the native color and optional alpha planes against the admitted canvas."
+  @doc "Checks the fitted raster and its color and optional alpha planes against the admitted canvas."
   @spec rgb_result(term(), pos_integer(), pos_integer()) ::
-          {:ok, binary(), binary() | nil} | {:error, {atom(), map()}}
-  def rgb_result(result, width, height) do
-    pixels = width * height
-
+          {:ok, ElixirResvg.rgb()} | {:error, {atom(), map()}}
+  def rgb_result(result, max_width, max_height) do
+    # resvg fits the SVG to the limiting axis. Fractional viewports can
+    # leave the other axis shorter than the rounded target.
     case result do
-      {:ok, %{width: ^width, height: ^height, rgb: rgb, alpha: alpha}}
-      when is_binary(rgb) and byte_size(rgb) == pixels * 3 and
-             (is_nil(alpha) or (is_binary(alpha) and byte_size(alpha) == pixels)) ->
-        {:ok, rgb, alpha}
+      {:ok, %{width: width, height: height, rgb: rgb, alpha: alpha}}
+      when is_integer(width) and width > 0 and width <= max_width and
+             is_integer(height) and height > 0 and height <= max_height and
+             (width == max_width or height == max_height) and
+             is_binary(rgb) and byte_size(rgb) == width * height * 3 and
+             (is_nil(alpha) or (is_binary(alpha) and byte_size(alpha) == width * height)) ->
+        result
 
       {:error, _} ->
         conversion_result(result)

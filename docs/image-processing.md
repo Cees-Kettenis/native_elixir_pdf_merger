@@ -45,9 +45,9 @@ combinations whose work cannot be bounded return `:resource_limit_exceeded`
 before conversion. Reduce raster dimensions, filter radius, kernel size or reuse.
 
 SVG conversion uses [ElixirResvg](https://hexdocs.pm/elixir_resvg/).
-When the installed native engine supports direct RGB output, the PDF writer
-can use the color samples and optional alpha mask without an intermediate
-PNG. Older engines use PNG conversion automatically.
+The PDF writer takes RGB samples and an optional alpha mask directly from
+the renderer. If the raw pixels would exceed the configured output limit,
+the converter tries compressed PNG instead.
 
 Fractional pattern edges and clipped filter inputs can differ from Chromium.
 Strokes can disappear on canvases only one or two pixels high. Check small

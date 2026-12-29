@@ -123,9 +123,8 @@ including output bytes, image decoding, raster pixels and drawing work. For
 large documents, select fewer pages or reduce the target dimensions. The
 renderer works in memory and requires no browser or PDF viewer.
 
-When the installed ElixirResvg build supports canvas drawing, the renderer
-can paint an unclipped page of glyph masks and solid, axis-aligned
-rectangles directly into the output canvas. It uses the same glyph coverage
-and positioning as the SVG route. Pages that need other artwork, clipping
-or blending use SVG for the entire page to preserve paint order. Older
-builds use SVG automatically. Both routes support PNG and RGBA output.
+The renderer can paint an unclipped page of glyph masks and solid,
+axis-aligned rectangles directly into the ElixirResvg canvas. It uses the
+same glyph coverage and positioning as the SVG route. Pages that need other
+artwork, clipping or blending use SVG for the entire page to preserve paint
+order. Both routes support PNG and RGBA output.

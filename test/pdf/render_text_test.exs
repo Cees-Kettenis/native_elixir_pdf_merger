@@ -337,8 +337,7 @@ defmodule NativeElixirPdfUtilities.RenderTextTest do
     end
   end
 
-  # Inject a canvas at the renderer boundary so the command stream and
-  # compatibility fallback can be checked even with the PNG-only release.
+  # Capture the commands so we can compare native canvas and SVG output.
   def render(width, height, commands, options) do
     send(self(), {:canvas, width, height, commands, options})
     Process.get(:canvas_result, {:error, :canvas_unavailable})
@@ -375,6 +374,7 @@ defmodule NativeElixirPdfUtilities.RenderTextTest do
       assert x1 < x2
       assert byte_size(mask.data) == mask.width * mask.height * 4
       assert Enum.any?(for(<<0, 0, 255, a <- mask.data>>, do: a), &(&1 in 1..254))
+      assert {:ok, ^expected} = ElixirResvg.Canvas.render(64, 64, commands, settings)
 
       Process.put(:canvas_result, {:ok, expected})
       assert {:ok, ^expected} = preview(pdf, opts, __MODULE__)

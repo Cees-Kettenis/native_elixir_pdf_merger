@@ -253,9 +253,16 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.SvgRasterizer do
         end
 
       result ->
-        with {:ok, data, alpha} <- SvgValidator.rgb_result(result, width, height) do
-          header = %{width_px: width, height_px: height, colors: 3, output_depth: 8, stride: 4}
-          {:ok, PngDecoder.image(header, data, alpha)}
+        with {:ok, pixels} <- SvgValidator.rgb_result(result, width, height) do
+          header = %{
+            width_px: pixels.width,
+            height_px: pixels.height,
+            colors: 3,
+            output_depth: 8,
+            stride: 4
+          }
+
+          {:ok, PngDecoder.image(header, pixels.rgb, pixels.alpha)}
         end
     end
   end
