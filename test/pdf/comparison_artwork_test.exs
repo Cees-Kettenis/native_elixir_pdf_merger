@@ -1,7 +1,7 @@
 defmodule NativeElixirPdfUtilities.ComparisonArtworkTest do
   use ExUnit.Case, async: true
 
-  alias NativeElixirPdfUtilities.{Compare, HtmlToPdf, Text}
+  alias NativeElixirPdfUtilities.{Compare, HtmlToPdf, Render, Text}
   alias NativeElixirPdfUtilities.Compare.{Artwork, Geometry}
   alias NativeElixirPdfUtilities.Pdf.{IncrementalWriter, Reader}
   alias NativeElixirPdfUtilities.TestSupport.Paths
@@ -701,6 +701,116 @@ defmodule NativeElixirPdfUtilities.ComparisonArtworkTest do
     end
 
     assert {:ok, %{changed?: false}} = Compare.compare(normal, mirrored, mode: :content)
+  end
+
+  test "line operators and indirect graphics state describe the same pen for paths and text" do
+    pen = %{"LW" => ref(6), "LC" => 1, "LJ" => 2, "ML" => 3, "D" => ref(7)}
+    font = %{"Subtype" => {:name, "Type1"}, "BaseFont" => {:name, "Helvetica"}}
+    resources = %{"ExtGState" => %{"Pen" => ref(5)}, "Font" => %{"F" => font}}
+
+    objects = [
+      {5, 0, {:value, pen}},
+      {6, 0, {:value, 4}},
+      {7, 0, {:value, [ref(8), ref(9)]}},
+      {8, 0, {:value, [ref(6), 3]}},
+      {9, 0, {:value, 1}}
+    ]
+
+    for paint <- ["10 10 m 75 10 l 75 80 l S", "BT /F 32 Tf 1 Tr 10 30 Td (XY) Tj ET"] do
+      font_resources = Map.take(resources, ["Font"])
+      inline = document("4 w 1 J 2 j 3 M [4 3] 1 d " <> paint, font_resources)
+      external = document("/Pen gs " <> paint, resources, objects)
+      assert {:ok, pixels} = Render.page(inline, 1, format: :rgba)
+      assert {:ok, ^pixels} = Render.page(external, 1, format: :rgba)
+
+      for mode <- [:strict, :visual] do
+        assert {:ok, %{changed?: false, complete?: true}} =
+                 Compare.compare(inline, external, mode: mode)
+
+        assert {:ok, %{changed?: true, complete?: true}} =
+                 Compare.compare(external, document(paint, font_resources), mode: mode)
+      end
+    end
+  end
+
+  test "device spaces, aliases and saved colors match direct fill and stroke operators" do
+    resources = %{"ColorSpace" => %{"Ink" => ref(5)}}
+    objects = [{5, 0, {:value, {:name, "DeviceCMYK"}}}]
+
+    for {inline, selected} <- [
+          {"1 0 0 RG 0.2 g", "/DeviceRGB CS 1 0 0 SC /DeviceGray cs 0.2 sc"},
+          {"0 1 1 0 k 1 0 0 RG", "/Ink cs 0 1 1 0 scn /DeviceRGB CS 1 0 0 SCN"},
+          {"0 0 0 1 k 0 G", "/Ink cs /DeviceGray CS"},
+          {"0 1 0 rg", "1 0 0 rg q /Ink cs Q -1 2 0 sc"}
+        ] do
+      a = document(inline <> " 4 4 40 40 re B")
+      b = document(selected <> " 4 4 40 40 re B", resources, objects)
+      assert {:ok, pixels} = Render.page(a, 1, format: :rgba)
+      assert {:ok, ^pixels} = Render.page(b, 1, format: :rgba)
+      assert {:ok, %{changed?: false, complete?: true}} = Compare.compare(a, b)
+    end
+
+    for content <- ["/Pattern cs /Tile scn", "/Pattern CS /Tile SCN", "/G gs"] do
+      assert {:ok, [%{warnings: [:unsupported_graphics]}]} =
+               extract(
+                 document(content, %{"ExtGState" => %{"G" => %{"BM" => {:name, "Multiply"}}}})
+               )
+    end
+  end
+
+  test "comparison and preview reject the same malformed stroke and color parameters" do
+    operators = [
+      "-1 w",
+      "3 J",
+      "1.5 j",
+      "0 M",
+      "[0 0] 0 d",
+      "[-1 2] 1 d",
+      "[2] -1 d",
+      "1 d",
+      "/DeviceRGB CS 1 SC"
+    ]
+
+    states = [
+      %{"LW" => -1},
+      %{"LC" => 3},
+      %{"LJ" => 1.5},
+      %{"ML" => 0},
+      %{"D" => [[0, 0], 0]},
+      %{"D" => [[-1, 2], 1]},
+      %{"D" => [[2], -1]},
+      %{"D" => [2, 0]},
+      %{"D" => [[1]]},
+      %{"Type" => {:name, "Image"}}
+    ]
+
+    instructions =
+      Enum.map(operators, &{&1, %{}}) ++
+        Enum.map(states, &{"/G gs", %{"ExtGState" => %{"G" => &1}}})
+
+    for {content, resources} <- instructions do
+      pdf = document(content <> " 10 10 m 70 10 l S", resources)
+
+      for result <- [Render.page(pdf, 1), Compare.compare(pdf, document("q Q"))] do
+        assert {:error,
+                {:invalid_pdf_input, %{stage: :content, source: "page 1", message: message}}} =
+                 result
+
+        assert message != ""
+      end
+    end
+
+    malformed = document("/G gs", %{"ExtGState" => %{"G" => %{"D" => [[{:name, "X"}], 0]}}})
+
+    for result <- [Render.page(malformed, 1), Compare.compare(malformed, document("q Q"))] do
+      assert {:error, {:invalid_pdf_input, %{source: "page 1", message: message}}} = result
+      assert message =~ "number array"
+    end
+
+    assert {:error, {:invalid_pdf_input, %{source: "page 1", message: message}}} =
+             Render.page(document("101 i"), 1)
+
+    assert message =~ "/FL"
   end
 
   test "dash lengths and phase follow the pen transform only for visible outlines" do

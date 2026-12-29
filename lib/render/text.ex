@@ -156,7 +156,7 @@ defmodule NativeElixirPdfUtilities.Render.Text do
       with {:ok, matrix} <- TextValidator.compose_matrix(local, state.text_matrix, page, "Tj"),
            :ok <- PdfValidator.validate_geometry_numbers(matrix),
            {:ok, id, path} <- RenderFontValidator.outline(state.font, gid, page) do
-        {:ok, Glyph.draw(id, path, matrix, state, graphics, scale)}
+        {:ok, Glyph.draw(id, path, matrix, state, graphics, Map.get(graphics, :scale, 1))}
       else
         :blank -> {:ok, []}
         error -> error

@@ -3,7 +3,13 @@ defmodule NativeElixirPdfUtilities.Compare.Fields do
 
   alias NativeElixirPdfUtilities.Compare.{Artwork, Geometry, Graphics, Tokens}
   alias NativeElixirPdfUtilities.Diagnostics
-  alias NativeElixirPdfUtilities.Validators.{CompareFieldValidator, FormValidator, InfoValidator}
+
+  alias NativeElixirPdfUtilities.Validators.{
+    CompareFieldValidator,
+    FormValidator,
+    InfoValidator,
+    PdfGraphicsValidator
+  }
 
   @doc false
   @spec changes(map(), map(), [map()], map()) ::
@@ -17,8 +23,12 @@ defmodule NativeElixirPdfUtilities.Compare.Fields do
 
   defp form_changes(original, revised, pairs, opts) do
     if opts.compare_forms do
-      with {:ok, original_fields} <- CompareFieldValidator.fields(original, opts.compare_layout),
-           {:ok, revised_fields} <- CompareFieldValidator.fields(revised, opts.compare_layout) do
+      with {:ok, original_fields} <-
+             CompareFieldValidator.fields(original, opts.compare_layout)
+             |> Diagnostics.with_source(original[:comparison_source]),
+           {:ok, revised_fields} <-
+             CompareFieldValidator.fields(revised, opts.compare_layout)
+             |> Diagnostics.with_source(revised[:comparison_source]) do
         pages = Map.new(pairs, &{&1.original, &1.revised})
         before = Map.new(original_fields, &{&1.name, field_data(&1, original, opts)})
         current = Map.new(revised_fields, &{&1.name, field_data(&1, revised, opts)})
@@ -129,7 +139,7 @@ defmodule NativeElixirPdfUtilities.Compare.Fields do
 
   defp appearance(prepared, opts) do
     case prepared do
-      {%{pages: [source]} = context, attributes} ->
+      {%{pages: [source]} = context, {attributes, font_key}} ->
         page = Map.merge(source, %{crop_box: source.media_box, user_unit: 1})
         options = Map.merge(opts, %{mode: :visual, compare_images: true})
 
@@ -142,15 +152,24 @@ defmodule NativeElixirPdfUtilities.Compare.Fields do
               for op <- List.flatten(source.contents), do: {op.operator, op.operands}
             end
 
+          # Resource names and direct operators can describe the same paint.
+          # Keep all declarations when raw operators are part of the fallback.
+          attributes =
+            if extra,
+              do: attributes,
+              else:
+                update_in(attributes["Resources"], &PdfGraphicsValidator.unmodeled_resources/1)
+
           paint =
             words
+            |> Enum.flat_map(&Map.get(&1.style, :runs, [&1.style]))
             |> Enum.map(
-              &Map.take(&1.style.paint, [:fill, :stroke, :fill_opacity, :stroke_opacity, :group])
+              &Map.take(&1.paint, [:fill, :stroke, :line, :fill_opacity, :stroke_opacity, :group])
             )
             |> Enum.dedup()
 
           appearance = %{
-            key: digest({attributes, art.images, art.vectors, words, extra}),
+            key: digest({{attributes, font_key}, art.images, art.vectors, words, extra}),
             paint: digest({paint, art.vectors, art.images, Enum.map(words, & &1.key)})
           }
 
@@ -238,8 +257,12 @@ defmodule NativeElixirPdfUtilities.Compare.Fields do
     if opts.ignore_metadata do
       {:ok, []}
     else
-      with {:ok, left} <- InfoValidator.prepare_info(original),
-           {:ok, right} <- InfoValidator.prepare_info(revised) do
+      with {:ok, left} <-
+             InfoValidator.prepare_info(original)
+             |> Diagnostics.with_source(original[:comparison_source]),
+           {:ok, right} <-
+             InfoValidator.prepare_info(revised)
+             |> Diagnostics.with_source(revised[:comparison_source]) do
         changes =
           for key <- Enum.sort(Map.keys(left)),
               text_key(left[key], opts) != text_key(right[key], opts) do

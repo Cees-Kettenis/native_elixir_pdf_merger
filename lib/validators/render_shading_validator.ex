@@ -4,7 +4,7 @@ defmodule NativeElixirPdfUtilities.Validators.RenderShadingValidator do
   alias NativeElixirPdfUtilities.Diagnostics
   alias NativeElixirPdfUtilities.HtmlToPdf.{AffineGeometry, DrawingGeometry}
   alias NativeElixirPdfUtilities.Pdf.Reader
-  alias NativeElixirPdfUtilities.Validators.{PdfValidator, RenderGraphicsValidator}
+  alias NativeElixirPdfUtilities.Validators.{PdfGraphicsValidator, PdfValidator}
 
   @doc false
   @spec prepare(map(), map(), [number()]) :: {:ok, map()} | {:error, Diagnostics.detailed_error()}
@@ -18,7 +18,7 @@ defmodule NativeElixirPdfUtilities.Validators.RenderShadingValidator do
          {:ok, coords} <- PdfValidator.number_array(doc, shading["Coords"], 2 * type),
          true <- supported_geometry?(coords),
          {:ok, {:name, space}} <- Reader.resolve(doc, shading["ColorSpace"]),
-         {:ok, components} <- RenderGraphicsValidator.components(context, space),
+         {:ok, components} <- PdfGraphicsValidator.components(context, space),
          {:ok, domain} <- PdfValidator.number_array(doc, Map.get(shading, "Domain", [0, 1]), 2),
          true <- domain == [0, 1],
          {:ok, [first, last]} when is_boolean(first) and is_boolean(last) <-

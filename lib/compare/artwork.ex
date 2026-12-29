@@ -8,13 +8,13 @@ defmodule NativeElixirPdfUtilities.Compare.Artwork do
   alias NativeElixirPdfUtilities.Validators.{
     ComparisonArtworkValidator,
     ComparisonLayerValidator,
+    PdfGraphicsValidator,
     PdfValidator,
     TextValidator
   }
 
   @identity [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
   @path_sizes %{"m" => 2, "l" => 2, "c" => 6, "v" => 4, "y" => 4, "re" => 4}
-  @color_sizes %{"g" => 1, "G" => 1, "rg" => 3, "RG" => 3, "k" => 4, "K" => 4}
   @fill ~w(f F f* B B* b b*)
   @stroke ~w(S s B B* b b*)
   @non_paint ~w(BT ET Tf Tm Td TD T* TL Tc Tw Tz Ts Tj TJ ' " MP DP BX EX)
@@ -29,6 +29,8 @@ defmodule NativeElixirPdfUtilities.Compare.Artwork do
         graphics = %{
           ctm: @identity,
           fill: [0.0, 0.0, 0.0],
+          fill_components: 1,
+          stroke_components: 1,
           stroke: [0.0, 0.0, 0.0],
           opacity: %{},
           group: nil,
@@ -164,28 +166,48 @@ defmodule NativeElixirPdfUtilities.Compare.Artwork do
       %{form: %{image: _} = image} ->
         if context.opts.compare_images, do: draw_image(image, state, context), else: {:ok, state}
 
-      %{operator: op} when is_map_key(@color_sizes, op) ->
-        with {:ok, color} <-
-               ComparisonArtworkValidator.numbers(instruction, @color_sizes[op], graphics.page) do
-          property = if op in ~w(g rg k), do: :fill, else: :stroke
+      %{operator: op}
+      when (op in ["sc", "scn"] and is_nil(graphics.fill_components)) or
+             (op in ["SC", "SCN"] and is_nil(graphics.stroke_components)) ->
+        {:ok, state}
 
-          color =
-            case color do
-              [gray] -> [gray, gray, gray]
-              values -> values
-            end
+      %{operator: op} when op in ~w(g G rg RG k K cs CS sc SC scn SCN) ->
+        scope = %{document: context.document, resources: graphics.resources, page: graphics.page}
 
-          {:ok, %{state | graphics: Map.put(graphics, property, color)}}
+        case PdfGraphicsValidator.color(instruction, graphics, scope) do
+          {:ok, {:color, fill?, count, values}} ->
+            color =
+              case PdfGraphicsValidator.clamp_color(values) do
+                [gray] -> [gray, gray, gray]
+                values -> values
+              end
+
+            graphics =
+              if fill?,
+                do: %{graphics | fill: color, fill_components: count},
+                else: %{graphics | stroke: color, stroke_components: count}
+
+            {:ok, %{state | graphics: graphics}}
+
+          {:error, {:unsupported_pdf_feature, _}} ->
+            # Subsequent sc[n] operands belong to the unsupported space until
+            # an explicit device color or a saved graphics state replaces it.
+            key = if op == "cs", do: :fill_components, else: :stroke_components
+            state = %{state | graphics: Map.put(graphics, key, nil)}
+            {:ok, warn(state, :unsupported_graphics)}
+
+          error ->
+            error
         end
 
       %{operator: op} when layout? and op in ~w(w J j M d) ->
-        with {:ok, line} <- ComparisonArtworkValidator.line(instruction, graphics) do
-          {:ok, %{state | graphics: %{graphics | line: line}}}
+        with {:ok, param} <- PdfGraphicsValidator.line(instruction, graphics.page) do
+          {:ok, parameter(param, state)}
         end
 
       %{operator: op} when is_map_key(@path_sizes, op) ->
         with {:ok, args} <-
-               ComparisonArtworkValidator.numbers(instruction, @path_sizes[op], graphics.page) do
+               PdfGraphicsValidator.numbers(instruction, @path_sizes[op], graphics.page) do
           points = points(op, args, graphics.ctm)
           {:ok, %{state | path: [{op, points} | state.path]}}
         end
@@ -220,11 +242,9 @@ defmodule NativeElixirPdfUtilities.Compare.Artwork do
         {:ok, %{state | graphics: %{graphics | mode: mode}}}
 
       %{operator: "gs", graphics_state: attributes} ->
-        with {:ok, opacity} <-
-               ComparisonArtworkValidator.opacity(context.document, attributes, graphics) do
-          unsupported = Map.drop(attributes, ["Type", "Font", "ca", "CA"]) != %{}
-          state = if unsupported, do: warn(state, :unsupported_graphics), else: state
-          state = %{state | graphics: %{graphics | opacity: opacity}}
+        with {:ok, parameters} <-
+               PdfGraphicsValidator.extended(context.document, attributes, graphics.page) do
+          state = Enum.reduce(parameters, state, &parameter/2)
 
           case instruction do
             %{font: font} -> set_font(font, state, context.document)
@@ -275,6 +295,29 @@ defmodule NativeElixirPdfUtilities.Compare.Artwork do
 
       _ ->
         {:ok, warn(state, :unsupported_graphics)}
+    end
+  end
+
+  defp parameter(param, state) do
+    graphics = state.graphics
+
+    case param do
+      {:line, op, value} ->
+        %{state | graphics: %{graphics | line: Map.put(graphics.line, op, value)}}
+
+      {:opacity, key, alpha} ->
+        opacity =
+          if alpha == 1,
+            do: Map.delete(graphics.opacity, key),
+            else: Map.put(graphics.opacity, key, alpha * 1.0)
+
+        %{state | graphics: %{graphics | opacity: opacity}}
+
+      {key, _} when key in ["Type", "Font"] ->
+        state
+
+      _ ->
+        warn(state, :unsupported_graphics)
     end
   end
 

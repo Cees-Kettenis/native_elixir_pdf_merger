@@ -1,7 +1,7 @@
 defmodule NativeElixirPdfUtilities.Render.Glyph do
   @moduledoc false
 
-  alias NativeElixirPdfUtilities.Render.Png
+  alias NativeElixirPdfUtilities.Render.{Png, Stroke}
   alias NativeElixirPdfUtilities.Validators.{FontOutlineValidator, FontValidator, PdfValidator}
 
   # Use coverage masks for ordinary upright TrueType text. Keep large,
@@ -39,12 +39,15 @@ defmodule NativeElixirPdfUtilities.Render.Glyph do
             if graphics[:direct], do: mask, else: svg(mask, device, graphics.fill_opacity)
 
           {ref, first?, :path} ->
-            vector(ref, first?, path, matrix, state, graphics, scale)
+            vector(ref, first?, path, matrix, graphics, [])
         end
+
+      _ when state.mode in [1, 2] ->
+        stroked(id, path, matrix, state.mode, graphics, scale)
 
       _ ->
         {ref, first?, :path} = definition(id, path, :path)
-        vector(ref, first?, path, matrix, state, graphics, scale)
+        vector(ref, first?, path, matrix, graphics, [])
     end
   end
 
@@ -92,29 +95,55 @@ defmodule NativeElixirPdfUtilities.Render.Glyph do
     ]
   end
 
-  defp vector(id, first?, path, matrix, state, graphics, scale) do
+  # ISO 32000-1 §9.3.6: the text matrix positions the outlines, while the
+  # current graphics state strokes them in user space. Only the translation
+  # may stay on the use element without distorting the pen or dash lengths.
+  defp stroked(id, path, [a, b, c, d, x, y] = matrix, mode, graphics, scale) do
+    if Stroke.project?(graphics) do
+      segments = Stroke.transform(segments(id, path), matrix)
+
+      fill =
+        if mode == 2,
+          do: ~s( fill="#{graphics.fill}" fill-opacity="#{graphics.fill_opacity}")
+
+      Stroke.projected(segments, graphics, scale, fill, "")
+    else
+      graphics = if mode == 1, do: %{graphics | fill: "none"}, else: graphics
+      {ref, first?, :path} = definition({id, a, b, c, d}, path, :path)
+
+      positioned =
+        if first? do
+          segments(id, path) |> Stroke.transform([a, b, c, d, 0, 0]) |> Stroke.path()
+        end
+
+      vector(
+        ref,
+        first?,
+        positioned,
+        [1, 0, 0, 1, x, y],
+        graphics,
+        Stroke.attributes(graphics, scale)
+      )
+    end
+  end
+
+  defp segments(id, path) do
+    FontValidator.memo({:segments, id}, fn -> FontOutlineValidator.path_segments(path) end)
+  end
+
+  defp vector(id, first?, path, matrix, graphics, stroke) do
     definition = if first?, do: [~s(<defs><path id="#{id}" d="), path, ~s("/></defs>)], else: []
-
-    fill = if state.mode == 1, do: "none", else: graphics.fill
-
-    stroke =
-      if state.mode in [1, 2] do
-        ~s( stroke="#{graphics.stroke}" stroke-width="#{graphics.width / abs(scale)}" stroke-opacity="#{graphics.stroke_opacity}")
-      else
-        []
-      end
 
     [
       definition,
-      ~s|<use xlink:href="##{id}" transform="matrix(#{Enum.join(matrix, " ")})" fill="#{fill}" fill-opacity="#{graphics.fill_opacity}"|,
+      ~s|<use xlink:href="##{id}" transform="matrix(#{Enum.join(matrix, " ")})" fill="#{graphics.fill}" fill-opacity="#{graphics.fill_opacity}"|,
       stroke,
       "/>"
     ]
   end
 
   defp bitmap(id, path, {sx, sy, phase, "#" <> color}) do
-    segments =
-      FontValidator.memo({:segments, id}, fn -> FontOutlineValidator.path_segments(path) end)
+    segments = segments(id, path)
 
     # Preserve fractional coverage on a 26.6 fixed-point grid.
     points =

@@ -2,7 +2,13 @@ defmodule NativeElixirPdfUtilities.Render.Graphics do
   @moduledoc false
 
   alias NativeElixirPdfUtilities.Diagnostics
-  alias NativeElixirPdfUtilities.Validators.{PdfValidator, RenderGraphicsValidator}
+  alias NativeElixirPdfUtilities.Render.Stroke
+
+  alias NativeElixirPdfUtilities.Validators.{
+    PdfGraphicsValidator,
+    PdfValidator,
+    RenderGraphicsValidator
+  }
 
   @doc false
   @spec new() :: map()
@@ -32,7 +38,8 @@ defmodule NativeElixirPdfUtilities.Render.Graphics do
 
   @doc false
   @spec execute(map(), map(), map(), map()) ::
-          {:ok, map(), map(), iodata() | {:rectangle, tuple(), iodata()}, iodata() | nil}
+          {:ok, map(), map(), iodata() | {:rectangle, tuple(), iodata()} | {:projected, iodata()},
+           iodata() | nil}
           | {:error, Diagnostics.detailed_error()}
   def execute(instruction, graphics, path, context) do
     with {:ok, action} <- RenderGraphicsValidator.prepare(instruction, graphics, path, context) do
@@ -55,8 +62,9 @@ defmodule NativeElixirPdfUtilities.Render.Graphics do
           {:ok, graphics, %{path | clip: rule}, [], nil}
 
         {:paint, op} ->
-          close = if op in ~w(s b b*), do: "Z", else: ""
-          data = [Enum.reverse(path.segments), close]
+          close = if op in ~w(s b b*), do: [{"Z", []}], else: []
+          segments = Enum.reverse(path.segments, close)
+          data = Stroke.path(segments)
 
           svg =
             if op != "n" and path.segments != [] do
@@ -71,10 +79,10 @@ defmodule NativeElixirPdfUtilities.Render.Graphics do
                   )
 
                 "S" ->
-                  stroke(path, graphics, context, data)
+                  stroke(path, graphics, context, data, segments)
 
                 _ ->
-                  paint(data, op, graphics, context, path.rectangles)
+                  stroke_path(segments, data, op, graphics, context, path.rectangles)
               end
             else
               []
@@ -94,8 +102,8 @@ defmodule NativeElixirPdfUtilities.Render.Graphics do
 
   # A single solid horizontal or vertical stroke with butt caps is a
   # rectangular rule. Align thin rules just as we do filled table borders.
-  defp stroke(path, state, context, data) do
-    with %{segments: [["L", _], ["M", _]], start: [x, y], current: [u, v]} <- path,
+  defp stroke(path, state, context, data, segments) do
+    with %{segments: [{"L", _}, {"M", _}], start: [x, y], current: [u, v]} <- path,
          %{cap: "butt", dash: {[], _}} <- state,
          device when is_list(device) <- context[:device],
          [sx, b, c, sy, tx, ty] when b == 0 and c == 0 <-
@@ -111,7 +119,16 @@ defmodule NativeElixirPdfUtilities.Render.Graphics do
       fill = %{state | fill: state.stroke, fill_opacity: state.stroke_opacity}
       paint(rectangle, "f", fill, context, true)
     else
-      _ -> paint(data, "S", state, context, path.rectangles)
+      _ -> stroke_path(segments, data, "S", state, context, path.rectangles)
+    end
+  end
+
+  defp stroke_path(segments, data, op, state, context, rectangles?) do
+    if Stroke.project?(state) do
+      {fill, edges} = style(op, state, rectangles?)
+      {:projected, Stroke.projected(segments, state, context.scale, fill, edges)}
+    else
+      paint(data, op, state, context, rectangles?)
     end
   end
 
@@ -165,25 +182,25 @@ defmodule NativeElixirPdfUtilities.Render.Graphics do
     {data, current, start} =
       case {op, args} do
         {"m", point} ->
-          {["M", coords(point)], point, point}
+          {{"M", point}, point, point}
 
         {"l", point} ->
-          {["L", coords(point)], point, path.start}
+          {{"L", point}, point, path.start}
 
-        {"re", [x, y, w, h]} ->
-          {"M#{x} #{y}h#{w}v#{h}h#{-w}Z", [x, y], [x, y]}
+        {"re", [x, y, _, _]} ->
+          {{"re", args}, [x, y], [x, y]}
 
         {"h", []} ->
-          {"Z", path.start, path.start}
+          {{"Z", []}, path.start, path.start}
 
         {"c", [_, _, _, _, x, y]} ->
-          {["C", coords(args)], [x, y], path.start}
+          {{"C", args}, [x, y], path.start}
 
         {"v", [_, _, x, y]} ->
-          {["C", coords(path.current ++ args)], [x, y], path.start}
+          {{"C", path.current ++ args}, [x, y], path.start}
 
         {"y", [_, _, x, y]} ->
-          {["C", coords(args ++ [x, y])], [x, y], path.start}
+          {{"C", args ++ [x, y]}, [x, y], path.start}
       end
 
     %{
@@ -196,9 +213,7 @@ defmodule NativeElixirPdfUtilities.Render.Graphics do
     }
   end
 
-  defp coords(values), do: Enum.map_join(values, " ", &to_string/1)
-
-  defp paint(data, op, state, context, rectangles?) do
+  defp style(op, state, rectangles?) do
     [a, b, c, d, _, _] = state.matrix
 
     # Keep adjacent, axis-aligned fills from showing seams at fractional pixels.
@@ -211,38 +226,15 @@ defmodule NativeElixirPdfUtilities.Render.Graphics do
       if op in ~w(f F f* B B* b b*) do
         rule = if op in ~w(f* B* b*), do: "evenodd", else: "nonzero"
         ~s( fill="#{state.fill}" fill-opacity="#{state.fill_opacity}" fill-rule="#{rule}")
-      else
-        ~s( fill="none")
       end
 
-    stroke =
-      if op in ~w(S s B B* b b*) do
-        width =
-          if state.width == 0 do
-            # A PDF hairline covers one device pixel at any zoom.
-            scale = :math.sqrt(max(a * a + b * b, c * c + d * d)) * Map.get(context, :scale, 1)
-            if scale > 0, do: 1 / scale, else: 0
-          else
-            state.width
-          end
+    {fill, edges}
+  end
 
-        dash =
-          case state.dash do
-            {[], _} ->
-              ""
-
-            {lengths, phase} ->
-              ~s( stroke-dasharray="#{coords(lengths)}" stroke-dashoffset="#{phase}")
-          end
-
-        [
-          ~s( stroke="#{state.stroke}" stroke-opacity="#{state.stroke_opacity}" stroke-width="#{width}"),
-          ~s( stroke-linecap="#{state.cap}" stroke-linejoin="#{state.join}" stroke-miterlimit="#{state.miter}"),
-          dash
-        ]
-      else
-        []
-      end
+  defp paint(data, op, state, context, rectangles?) do
+    {fill, edges} = style(op, state, rectangles?)
+    fill = fill || ~s( fill="none")
+    stroke = if op in ~w(S s B B* b b*), do: Stroke.attributes(state, context.scale), else: []
 
     case data do
       {:rectangle, command, path} ->
@@ -257,7 +249,7 @@ defmodule NativeElixirPdfUtilities.Render.Graphics do
   @spec color([number()]) :: String.t()
   def color(values) do
     channels =
-      case Enum.map(values, &min(max(&1, 0), 1)) do
+      case PdfGraphicsValidator.clamp_color(values) do
         [gray] -> [gray, gray, gray]
         [_, _, _] = rgb -> rgb
         [c, m, y, k] -> for ink <- [c, m, y], do: (1 - ink) * (1 - k)

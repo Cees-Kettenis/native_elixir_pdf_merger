@@ -57,6 +57,158 @@ defmodule NativeElixirPdfUtilities.RenderTextTest do
     assert svg =~ ~s(stroke="#000000")
   end
 
+  test "stroking the positioned outline preserves pen width, dash, joins and caps" do
+    for dpi <- [72, 144] do
+      paint = fn style, placement ->
+        pdf = document("#{style} BT 1 Tr #{placement} (HI) Tj ET", @standard, "")
+
+        {:ok, %{data: pixels}} =
+          Render.page(pdf, 1, dpi: dpi, format: :rgba, background: :transparent)
+
+        pixels
+      end
+
+      regular = "/F 40 Tf 10 15 Td"
+      hairline = paint.("0 w", regular)
+      assert ink(hairline) > 100
+      assert ink(hairline) < ink(paint.("2 w", regular))
+      dashed = paint.("2 w [3 5] 1 d", regular)
+      assert ink(dashed) < ink(paint.("2 w", regular))
+      assert ink(dashed) < ink(paint.("2 w [3 5] 1 d 1 J", regular))
+      refute paint.("4 w 2 j", regular) == paint.("4 w 0 j", regular)
+      assert paint.("4 w 2 j", regular) == paint.("4 w 0 j 1 M", regular)
+
+      for style <- ["0 w", "2 w", "2 w [3 5] 1 d"] do
+        assert paint.(style, regular) == paint.(style, "/F 4 Tf 10 0 0 10 10 15 Tm")
+
+        assert paint.(style, "/F 40 Tf 50 Tz 10 15 Td") ==
+                 paint.(style, "/F 4 Tf 5 0 0 10 10 15 Tm")
+
+        assert paint.(style, "/F 40 Tf 0 1 -1 0 40 10 Tm") ==
+                 paint.(style, "/F 4 Tf 0 10 -10 0 40 10 Tm")
+      end
+    end
+  end
+
+  test "hairline thickness is independent of nonuniform page transforms" do
+    for {left, right} <- [
+          {"0 w 10 20 m 50 20 l S", "10 0 0 1 0 0 cm 0 w 1 20 m 5 20 l S"},
+          {"0 w [5 5] 0 d 10 30.5 m 50 30.5 l S",
+           "10 0 0 1 0 0 cm 0 w [0.5 0.5] 0 d 1 30.5 m 5 30.5 l S"},
+          {"0 w 10 20 m 50 20 l 50 30 l S", "10 0 0 1 0 0 cm 0 w 1 20 m 5 20 l 5 30 l S"},
+          {"0 w 10 20 40 30 re S", "10 0 0 1 0 0 cm 0 w 1 20 4 30 re S"},
+          {"0 w BT /F 40 Tf 1 Tr 10 15 Td (O) Tj ET",
+           "10 0 0 1 0 0 cm 0 w BT /F 40 Tf 1 Tr 10 Tz 1 15 Td (O) Tj ET"}
+        ],
+        dpi <- [72, 144] do
+      opts = [dpi: dpi, format: :rgba, background: :transparent]
+      assert {:ok, %{data: pixels}} = Render.page(document(left, @standard, ""), 1, opts)
+      assert ink(pixels) > 10
+      assert {:ok, %{data: ^pixels}} = Render.page(document(right, @standard, ""), 1, opts)
+    end
+  end
+
+  test "zero-length dashes and rounded phases terminate and retain the intended marks" do
+    draw = fn pattern ->
+      pdf = document("2 0 0 1 0 0 cm 0 w #{pattern} 5 20.5 m 25 20.5 l S", @standard, "")
+
+      {:ok, %{data: pixels}} =
+        Render.page(pdf, 1, dpi: 72, format: :rgba, background: :transparent)
+
+      pixels
+    end
+
+    assert draw.("[2 0] 0 d") == draw.("")
+    dots = draw.("[0 2] 0 d 1 J")
+    assert ink(dots) > 0 and ink(dots) < 20
+    assert draw.("[0.2 0.2 8 0.4] 8.799999999999999 d") == draw.("[0.2 0.2 8 0.4] 0 d")
+  end
+
+  test "hairline dashes restart on each subpath and preserve the underlying fill" do
+    source = """
+    2 0 0 1 0 0 cm 0 w [2] 3 d 1 0 0 rg 0 0 1 RG
+    2 10.5 m 22 10.5 l 2 20.5 m 22 20.5 l S
+    2 25.5 20 8 re B
+    BT /F 24 Tf 2 Tr 2 35 Td (O) Tj ET
+    """
+
+    pdf = document(source, @standard, "")
+    assert {:ok, %{data: pixels}} = Render.page(pdf, 1, dpi: 72, format: :rgba)
+
+    for row <- [43, 53] do
+      assert binary_part(pixels, 4 * (64 * row + 4), 12 * 4) ==
+               :binary.copy(<<255>>, 8) <>
+                 :binary.copy(<<0, 0, 255, 255>>, 4) <>
+                 :binary.copy(<<255>>, 16) <> :binary.copy(<<0, 0, 255, 255>>, 2)
+    end
+
+    assert binary_part(pixels, 4 * (64 * 35 + 9), 4) == <<255, 0, 0, 255>>
+    top = binary_part(pixels, 0, 64 * 28 * 4)
+    assert :binary.match(top, <<255, 0, 0, 255>>) != :nomatch
+    assert Enum.any?(for <<r, _, b, _ <- top>>, do: b > r)
+  end
+
+  test "a hairline dash crossing a sheared closed path keeps the join at the seam" do
+    draw = fn commands ->
+      pdf = document("2 0 1 1 0.25 0.25 cm 0 w 2 J #{commands} S", @standard, "")
+      {:ok, %{data: pixels}} = Render.page(pdf, 1, dpi: 72, format: :rgba)
+      pixels
+    end
+
+    box = "10 10 m 20 10 l 20 20 l 10 20 l h"
+    assert draw.("[100 3] 0 d #{box}") == draw.(box)
+
+    assert draw.("[12 5] 0 d #{box}") ==
+             draw.("10 16 m 10 10 l 20 10 l 20 12 l 20 17 m 20 20 l 11 20 l")
+  end
+
+  test "projected dash subdivision and expansion respect the shared reader budget" do
+    alias NativeElixirPdfUtilities.Render.Stroke
+    alias NativeElixirPdfUtilities.Validators.ResourceBudgetValidator
+    pen = %{Graphics.new() | width: 0, matrix: [2, 0, 0, 1, 0, 0], dash: {[0.001, 0.001], 0}}
+    commands = [{"M", [1, 1]}, {"L", [2, 1]}]
+
+    for {key, allowance} <- [max_work: 4, max_entries: 1] do
+      assert {:error, {:resource_limit_exceeded, %{message: message}}} =
+               PdfValidator.with_reader_budget(fn ->
+                 PdfValidator.charge_reader_budget(
+                   key,
+                   ResourceBudgetValidator.remaining(key) - allowance
+                 )
+
+                 Stroke.projected(commands, pen, 1, nil, "")
+               end)
+
+      assert message =~ Atom.to_string(key)
+    end
+
+    pdf = document("2 0 0 1 0 0 cm 0 w [0.0000000000000000001] 0 d 1 1 m 2 1 l S", @standard, "")
+    assert {:error, {:resource_limit_exceeded, %{message: message}}} = Render.page(pdf, 1)
+    assert message =~ "max_entries"
+  end
+
+  test "an embedded CFF glyph and its explicit user-space outline share the same pen" do
+    rectangle = %{
+      width: 500,
+      commands: [{:move, 0, 0}, {:line, 500, 0}, {:line, 500, 500}, {:line, 0, 500}, :close]
+    }
+
+    cff = Cff.static_face([<<14>>, Cff.program(rectangle, 0)], 1000, {0, 0, 500, 500}, [0, 9])
+    font = composite(cff_descendant())
+
+    for style <- ["0 w", "2 w 1 j", "2 w 1 J [3 4] 2 d", "2 0 0 1 0 0 cm 0 w [3 4] 2 d"] do
+      actual = document("#{style} BT /F 4 Tf 1 Tr 10 0 0 5 8 12 Tm <0009> Tj ET", font, cff)
+      expected = document("#{style} 8 12 m 28 12 l 28 22 l 8 22 l h S", @standard, "")
+      assert {:ok, png} = Render.page(expected, 1, dpi: 144)
+      assert {:ok, ^png} = Render.page(actual, 1, dpi: 144)
+      assert {:ok, sheet} = Render.contact_sheet(expected, width: 64, columns: 1)
+      assert {:ok, ^sheet} = Render.contact_sheet(actual, width: 64, columns: 1)
+    end
+  end
+
+  defp ink(pixels),
+    do: for(<<_::24, alpha <- pixels>>, reduce: 0, do: (total -> total + alpha / 255))
+
   test "document fonts from HTML paint text and reuse glyphs across repeated runs" do
     assert {:ok, pdf} = HtmlToPdf.render("<p>office Ω café</p>", system_font_discovery: false)
     options = [dpi: 72, region: [0, 0, 120, 50], format: :rgba]

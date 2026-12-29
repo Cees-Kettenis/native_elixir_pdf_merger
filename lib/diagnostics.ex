@@ -67,6 +67,24 @@ defmodule NativeElixirPdfUtilities.Diagnostics do
     end
   end
 
+  @doc false
+  @spec with_source(result, term(), :fallback | :replace) :: result when result: term()
+  def with_source(result, source, mode \\ :fallback) do
+    case result do
+      {:error, {reason, diagnostic}} when is_binary(source) ->
+        diagnostic =
+          case mode do
+            :replace -> Map.put(diagnostic, :source, source)
+            :fallback -> Map.put_new(diagnostic, :source, source)
+          end
+
+        {:error, {reason, diagnostic}}
+
+      result ->
+        result
+    end
+  end
+
   @doc """
   Builds a standard `{:error, {reason, diagnostic}}` result.
   """

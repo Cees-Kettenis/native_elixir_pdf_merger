@@ -35,6 +35,40 @@ defmodule NativeElixirPdfUtilities.Compare.FieldsTest do
              Compare.compare(button("/Light gs /Mark Do"), button("/Dark gs /Mark Do"))
   end
 
+  test "widgets compare the painted stroke independently of graphics resource declarations" do
+    original = button("3 w 1 0 0 RG 10 10 m 50 50 l S")
+    ctx = context(original)
+    assert {:ok, stream} = PdfValidator.validate_stream(ctx.document, {:ref, {5, 0}})
+
+    revise = fn pen, color ->
+      dictionary =
+        stream.dictionary
+        |> put_in(["Resources", "ExtGState", "Pen"], pen)
+        |> put_in(["Resources", "ColorSpace"], %{"Ink" => {:name, "DeviceRGB"}})
+
+      body = "/Pen gs /Ink CS #{color} SC 10 10 m 50 50 l S"
+      assert {:ok, pdf} = IncrementalWriter.write(ctx, [{5, 0, {:stream, dictionary, body}}])
+      pdf
+    end
+
+    for mode <- [:strict, :visual] do
+      assert {:ok, %{complete?: true, changed?: false}} =
+               Compare.compare(original, revise.(%{"LW" => 3}, "1 0 0"), mode: mode)
+
+      for changed <- [revise.(%{"LW" => 4}, "1 0 0"), revise.(%{"LW" => 3}, "0 0 1")] do
+        assert {:ok, %{complete?: true, changes: [%{subject: :appearance}]}} =
+                 Compare.compare(original, changed, mode: mode)
+      end
+
+      assert {:ok, %{changes: [%{subject: :appearance}]}} =
+               Compare.compare(
+                 revise.(%{"BM" => {:name, "Multiply"}}, "1 0 0"),
+                 revise.(%{"BM" => {:name, "Screen"}}, "1 0 0"),
+                 mode: mode
+               )
+    end
+  end
+
   test "widgets, appearance streams and nested forms use the saved layer state" do
     for scope <- [:widget, :appearance, :mark] do
       a = button("/Mark Do", scope)
@@ -64,6 +98,24 @@ defmodule NativeElixirPdfUtilities.Compare.FieldsTest do
                 warnings: [%{page: 1, reason: :optional_content}]
               }} =
                Compare.compare(a, button("/Mark Do", scope, %{"AS" => [rule]}))
+    end
+  end
+
+  test "widget resources retain color spaces the paint comparison cannot model" do
+    original = button("1 0 0 rg 0 0 10 10 re f")
+    ctx = context(original)
+    assert {:ok, stream} = PdfValidator.validate_stream(ctx.document, {:ref, {5, 0}})
+
+    for space <- [{:name, "DeviceRGB"}, [{:name, "CalRGB"}, %{"WhitePoint" => [1, 1, 1]}]] do
+      dictionary =
+        put_in(stream.dictionary, ["Resources", "ColorSpace"], %{"DefaultRGB" => space})
+
+      assert {:ok, revised} =
+               IncrementalWriter.write(ctx, [
+                 {5, 0, {:stream, dictionary, "1 0 0 rg 0 0 10 10 re f"}}
+               ])
+
+      assert {:ok, %{changes: [%{subject: :appearance}]}} = Compare.compare(original, revised)
     end
   end
 
@@ -172,6 +224,27 @@ defmodule NativeElixirPdfUtilities.Compare.FieldsTest do
 
     assert {:ok, %{changes: [%{subject: :appearance}]}} =
              Compare.compare(a, render.("ABC", "blue"), ignore_case: true)
+  end
+
+  test "ignoring case preserves stroke changes within a field's text" do
+    control = fn value, width ->
+      ctx = context(button("BT /F 24 Tf 1 Tr 12 20 Td (H) Tj #{width} w (#{value}) Tj ET"))
+      assert {:ok, widget} = Reader.dictionary(ctx.document, {:ref, {4, 0}})
+
+      field =
+        %{widget | "FT" => {:name, "Tx"}, "Ff" => 0} |> Map.put("V", {:string, "H" <> value})
+
+      assert {:ok, pdf} = IncrementalWriter.write(ctx, [{4, 0, {:value, field}}])
+      pdf
+    end
+
+    original = control.("i", 1)
+
+    assert {:ok, %{changed?: false}} =
+             Compare.compare(original, control.("I", 1), ignore_case: true)
+
+    assert {:ok, %{changes: [%{subject: :appearance}]}} =
+             Compare.compare(original, control.("I", 2), ignore_case: true)
   end
 
   test "a changed CID to glyph map changes the displayed appearance even with identical Unicode" do

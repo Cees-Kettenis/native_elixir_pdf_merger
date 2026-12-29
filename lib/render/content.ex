@@ -2,7 +2,7 @@ defmodule NativeElixirPdfUtilities.Render.Content do
   @moduledoc false
 
   alias NativeElixirPdfUtilities.Diagnostics
-  alias NativeElixirPdfUtilities.Render.{Glyph, Graphics, Image, Shading, Text}
+  alias NativeElixirPdfUtilities.Render.{Glyph, Graphics, Image, Shading, Stroke, Text}
 
   alias NativeElixirPdfUtilities.Validators.{
     PdfValidator,
@@ -191,15 +191,22 @@ defmodule NativeElixirPdfUtilities.Render.Content do
 
       text_op when text_op in @text ->
         direct = context.direct and graphics.blend == "normal" and graphics.fill_opacity == 1
-        graphics = Map.merge(graphics, %{device: context.device, direct: direct})
+
+        graphics =
+          Map.merge(graphics, %{device: context.device, direct: direct, scale: context.scale})
 
         with {:ok, text, drawing} <- Text.execute(instruction, state.text, graphics, context) do
           state = %{state | text: text}
 
-          if direct and drawing != [] do
-            {:ok, %{state | drawings: [{:run, graphics, drawing} | state.drawings]}}
-          else
-            {:ok, paint(state, drawing)}
+          cond do
+            drawing != [] and text.mode in [1, 2] and Stroke.project?(graphics) ->
+              {:ok, paint(state, {:projected, drawing})}
+
+            direct and drawing != [] ->
+              {:ok, %{state | drawings: [{:run, graphics, drawing} | state.drawings]}}
+
+            true ->
+              {:ok, paint(state, drawing)}
           end
         end
 
@@ -332,6 +339,10 @@ defmodule NativeElixirPdfUtilities.Render.Content do
     case drawing do
       [] ->
         state
+
+      {:projected, path} ->
+        graphics = %{state.graphics | matrix: [1, 0, 0, 1, 0, 0]}
+        %{state | drawings: [group(graphics, path) | state.drawings]}
 
       {:rectangle, command, path} ->
         item = {:rectangle, command, group(state.graphics, path)}
