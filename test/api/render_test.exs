@@ -3,6 +3,7 @@ defmodule NativeElixirPdfUtilities.RenderTest do
 
   alias NativeElixirPdfUtilities.{HtmlToPdf, Render}
   alias NativeElixirPdfUtilities.Pdf.IncrementalWriter
+  alias NativeElixirPdfUtilities.TestSupport.Paths
 
   @red <<255, 0, 0, 255>>
   @blue <<0, 0, 255, 255>>
@@ -39,6 +40,89 @@ defmodule NativeElixirPdfUtilities.RenderTest do
 
     assert {:ok, ^first} = Render.page(pdf, 1)
     assert {:ok, ^second} = Render.page(pdf, 2)
+  end
+
+  test "an asset resolver reads each PDF's own fields even with identical object numbers" do
+    old = File.read!(Paths.fixture("pdf_page_content/rotated-form-fields.pdf"))
+    new = :binary.replace(old, "(OLD)", "(NEW)")
+    assert {:ok, first} = Render.page(old, 1)
+    assert {:ok, second} = Render.page(new, 1)
+    refute first == second
+
+    for {a, b} <- [{old, new}, {new, old}] do
+      assert_resolved_previews(fn
+        "a.png" -> Render.page(a, 1, dpi: 72)
+        "b.png" -> Render.page(b, 1)
+      end)
+    end
+  end
+
+  test "a failed nested preview leaves the next RGBA selection independent" do
+    old = File.read!(Paths.fixture("pdf_page_content/rotated-form-fields.pdf"))
+    new = :binary.replace(old, "(OLD)", "(NEW)")
+    opts = [pages: [2, 1], format: :rgba]
+    assert {:ok, expected} = Render.pages(new, opts)
+    invalid = document("Q")
+    owner = self()
+
+    resolver = fn _ ->
+      with {:ok, png} <- Render.page(old, 1, dpi: 72) do
+        send(owner, Render.page(invalid, 1))
+        send(owner, Render.pages(new, opts))
+        {:ok, png}
+      end
+    end
+
+    assert {:ok, _} =
+             HtmlToPdf.render("<img src='preview.png'>",
+               asset_resolver: resolver,
+               system_font_discovery: false
+             )
+
+    assert_received {:error, {:invalid_pdf_input, %{operation: :page}}}
+    assert_received {:ok, ^expected}
+  end
+
+  test "nested previews use their own embedded fonts and emit glyphs on each sheet" do
+    [hello, world] =
+      for text <- ["HELLO", "WORLD"] do
+        assert {:ok, pdf} =
+                 HtmlToPdf.render("<p>#{text}</p>",
+                   page_size: {120, 64},
+                   margin: 0,
+                   system_font_discovery: false
+                 )
+
+        pdf
+      end
+
+    for {a, b} <- [{hello, world}, {world, hello}, {hello, hello}] do
+      assert_resolved_previews(fn
+        "a.png" -> Render.contact_sheet(a, width: 120)
+        "b.png" -> Render.contact_sheet(b, width: 120)
+      end)
+    end
+  end
+
+  defp assert_resolved_previews(preview) do
+    owner = self()
+    assert {:ok, a} = preview.("a.png")
+    assert {:ok, b} = preview.("b.png")
+
+    resolver = fn %{reference: name} ->
+      result = preview.(name)
+      send(owner, {name, result})
+      result
+    end
+
+    assert {:ok, _} =
+             HtmlToPdf.render("<img src='a.png'><img src='b.png'>",
+               asset_resolver: resolver,
+               system_font_discovery: false
+             )
+
+    assert_received {"a.png", {:ok, ^a}}
+    assert_received {"b.png", {:ok, ^b}}
   end
 
   test "ordered selections share a document, and a sheet leaves a transparent gutter" do
@@ -191,7 +275,7 @@ end
 defmodule NativeElixirPdfUtilities.RenderLimitsTest do
   use ExUnit.Case, async: false
 
-  alias NativeElixirPdfUtilities.{Limits, Render}
+  alias NativeElixirPdfUtilities.{HtmlToPdf, Limits, Render}
   alias NativeElixirPdfUtilities.HtmlToPdf.PdfWriter
 
   test "preview work is admitted before rasterization" do
@@ -200,6 +284,30 @@ defmodule NativeElixirPdfUtilities.RenderLimitsTest do
     {:ok, pdf} = PdfWriter.render([%{size: {20, 20}, boxes: []}])
     Limits.install(%{limits | max_raster_work: 1599})
     assert {:error, {:resource_limit_exceeded, %{message: message}}} = Render.page(pdf, 1)
+    assert message =~ "max_raster_work"
+  end
+
+  test "nested previews retain cumulative raster charges" do
+    limits = Limits.effective()
+    on_exit(fn -> Limits.install(limits) end)
+    {:ok, pdf} = PdfWriter.render([%{size: {20, 20}, boxes: []}])
+    Limits.install(%{limits | max_raster_work: 1600})
+    owner = self()
+
+    resolver = fn _ ->
+      with {:ok, png} <- Render.page(pdf, 1) do
+        send(owner, Render.page(pdf, 1, format: :rgba))
+        {:ok, png}
+      end
+    end
+
+    assert {:ok, _} =
+             HtmlToPdf.render("<img src='a.png'>",
+               asset_resolver: resolver,
+               system_font_discovery: false
+             )
+
+    assert_received {:error, {:resource_limit_exceeded, %{message: message, operation: :page}}}
     assert message =~ "max_raster_work"
   end
 

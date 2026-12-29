@@ -834,6 +834,29 @@ defmodule NativeElixirPdfUtilities.Validators.FontValidator do
     end
   end
 
+  @doc "Scopes memoized values to one document while retaining shared admissions and charges."
+  @spec with_document_memo((-> result)) :: result | {:error, {atom(), Diagnostics.diagnostic()}}
+        when result: term()
+  def with_document_memo(fun) do
+    key = {__MODULE__, :budget}
+
+    case Process.get(key) do
+      nil ->
+        with_budget(fun)
+
+      budget ->
+        Process.put(key, %{budget | memo: %{}})
+
+        try do
+          fun.()
+        catch
+          {:font_resource_limit, error} -> error
+        after
+          Process.put(key, %{Process.get(key) | memo: budget.memo})
+        end
+    end
+  end
+
   @doc "Carries the active font allowance through one synchronous cache request and retains its charges."
   @spec with_cache_budget((map() -> {result, map()})) :: result when result: term()
   def with_cache_budget(request) do

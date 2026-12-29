@@ -78,7 +78,7 @@ defmodule NativeElixirPdfUtilities.Render do
                {:ok, context} <- Reader.read_context(pdf, options.password),
                :ok <- ProtectionValidator.require_permission(context, :extract),
                {:ok, layouts} <- RenderValidator.layout(context, options) do
-            FontValidator.with_budget(fn ->
+            FontValidator.with_document_memo(fn ->
               render(context, layouts, options, operation)
             end)
           end

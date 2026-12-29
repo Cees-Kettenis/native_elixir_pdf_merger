@@ -21,6 +21,27 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.FontLimitsTest do
     {:ok, path: path}
   end
 
+  test "a failed document restores the enclosing memo and retains font admissions" do
+    Limits.install(%{Limits.effective() | max_input_bytes: 5})
+
+    assert :ok =
+             FontValidator.with_budget(fn ->
+               assert :outer = FontValidator.memo(:field, fn -> :outer end)
+
+               assert {:error, {:resource_limit_exceeded, %{stage: :font, message: message}}} =
+                        FontValidator.with_document_memo(fn ->
+                          assert :inner = FontValidator.memo(:field, fn -> :inner end)
+                          FontValidator.reserve_source("first")
+                          FontValidator.reserve_source("next")
+                        end)
+
+               assert message =~ "max_input_bytes"
+               assert :outer = FontValidator.memo(:field, fn -> flunk("lost outer memo") end)
+               assert FontValidator.source_bytes() == 5
+               assert :ok = FontValidator.reserve_source("first")
+             end)
+  end
+
   test "cold and cached font snapshots report exhausted shared input as a limit", %{path: path} do
     alias NativeElixirPdfUtilities.Validators.HtmlValidator
 
