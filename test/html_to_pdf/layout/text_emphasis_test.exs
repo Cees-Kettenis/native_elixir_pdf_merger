@@ -3,8 +3,43 @@ Code.require_file(NativeElixirPdfUtilities.TestSupport.Paths.support("open_type_
 defmodule NativeElixirPdfUtilities.HtmlToPdf.TextEmphasisTest do
   use ExUnit.Case, async: true
   alias NativeElixirPdfUtilities.{HtmlToPdf, Text}
-  alias NativeElixirPdfUtilities.HtmlToPdf.{HtmlParser, Layout, Style}
-  alias NativeElixirPdfUtilities.Validators.CssTextEmphasisValidator
+  alias NativeElixirPdfUtilities.HtmlToPdf.{HtmlParser, Layout, Style, TextEmphasis}
+  alias NativeElixirPdfUtilities.TestSupport.Paths
+  alias NativeElixirPdfUtilities.Validators.{CssTextEmphasisValidator, FontValidator}
+
+  test "marks follow the fallback list and registry when the base face is unchanged" do
+    # The primary face contains H but lacks the W used for emphasis.
+    primary = Paths.fixture("fonts/selected-container-sans.ttf")
+    regular = Paths.project("priv/fonts/dejavu/DejaVuSans.ttf")
+    bold = Paths.project("priv/fonts/dejavu/DejaVuSans-Bold.ttf")
+
+    html = """
+    <div style="font:36pt/72pt Primary, First;text-emphasis-style:'W'">H</div>
+    <div style="font:36pt/72pt Primary, Second;text-emphasis-style:'W'">H</div>
+    """
+
+    assert {:ok, dom} = HtmlParser.parse(html)
+
+    assert :ok =
+             FontValidator.with_budget(fn ->
+               Enum.each([{regular, bold}, {bold, regular}], fn {first, second} ->
+                 fonts = [
+                   %{family: "Primary", path: primary},
+                   %{family: "First", path: first},
+                   %{family: "Second", path: second}
+                 ]
+
+                 assert {:ok, styled} =
+                          Style.compute_detailed(dom, fonts: fonts, system_font_discovery: false)
+
+                 marks =
+                   for %{type: :element, style: style} <- styled.children,
+                       do: TextEmphasis.metrics(style)
+
+                 assert Enum.map(marks, & &1.font.data) == [File.read!(first), File.read!(second)]
+               end)
+             end)
+  end
 
   test "emphasis painting preserves a source glyph-plan failure after mark metrics succeed" do
     assert {:ok, dom} = HtmlParser.parse(~s|<p style="text-emphasis:'*'">A</p>|)

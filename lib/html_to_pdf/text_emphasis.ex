@@ -6,6 +6,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.TextEmphasis do
   alias NativeElixirPdfUtilities.Validators.{
     CssFontControlsValidator,
     CssTextEmphasisValidator,
+    FontRenderingValidator,
     FontValidator,
     HtmlValidator
   }
@@ -26,8 +27,11 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.TextEmphasis do
         mode = Map.get(style, :_writing_plane, Map.get(style, :writing_mode, :horizontal_tb))
 
         FontValidator.memo(
-          {:emphasis_metrics, style.font_face, style.font_size, value, mode,
-           Map.get(style, :text_orientation), Map.get(style, :text_emphasis_position)},
+          {:emphasis_metrics, style.font_families,
+           FontRenderingValidator.rendering_request(style), Map.get(style, :_text_language),
+           Map.get(style, :direction), value, mode, Map.get(style, :text_orientation),
+           Map.get(style, :text_emphasis_position)},
+          {style.font_face, style._font_registry, Map.get(style, :_font_definitions)},
           fn ->
             vertical? =
               mode in [:vertical_rl, :vertical_lr] and

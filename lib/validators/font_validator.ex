@@ -1070,18 +1070,20 @@ defmodule NativeElixirPdfUtilities.Validators.FontValidator do
 
   @doc false
   @spec memo(term(), (-> result)) :: result when result: term()
-  def memo(identity, loader) do
+  @spec memo(term(), term(), (-> result)) :: result when result: term()
+  def memo(identity, context \\ nil, loader) do
     key = {__MODULE__, :budget}
     budget = :erlang.get(key)
 
+    # Compare large shared inputs such as font registries without hashing them on every hit.
     case Map.fetch(budget.memo, identity) do
-      {:ok, result} ->
+      {:ok, {^context, result}} ->
         result
 
-      :error ->
+      _ ->
         result = loader.()
         budget = :erlang.get(key)
-        :erlang.put(key, %{budget | memo: Map.put(budget.memo, identity, result)})
+        :erlang.put(key, %{budget | memo: Map.put(budget.memo, identity, {context, result})})
         result
     end
   end

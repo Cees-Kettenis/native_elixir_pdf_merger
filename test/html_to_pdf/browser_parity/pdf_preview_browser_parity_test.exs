@@ -2,11 +2,55 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfPreviewBrowserParityTest do
   use ExUnit.Case, async: true
 
   alias NativeElixirPdfUtilities.HtmlToPdf.PngDecoder
-  alias NativeElixirPdfUtilities.Render
+  alias NativeElixirPdfUtilities.{HtmlToPdf, Render}
   alias NativeElixirPdfUtilities.TestSupport.{Paths, PdfVisualCompare}
 
   @moduletag :browser_parity
   @moduletag :document_preview
+
+  test "independent preview images and emphasis fonts survive a single HTML render" do
+    # Chromium receives the standalone sheet twice. The resolver makes two fresh sheets.
+    assert {:ok, pdf} =
+             HtmlToPdf.render("<p>HELLO</p>",
+               page_size: {120, 64},
+               margin: 0,
+               system_font_discovery: false
+             )
+
+    assert {:ok, sheet} = Render.contact_sheet(pdf, width: 120)
+    uri = "data:image/png;base64," <> Base.encode64(sheet)
+
+    # CSS Text Decoration 3 (5 May 2022) §3.1. Only the fallback faces contain W.
+    fonts = [
+      %{family: "Primary", path: Paths.fixture("fonts/selected-container-sans.ttf")},
+      %{family: "Regular", path: Paths.project("priv/fonts/dejavu/DejaVuSans.ttf")},
+      %{family: "Heavy", path: Paths.project("priv/fonts/dejavu/DejaVuSans-Bold.ttf")}
+    ]
+
+    stats =
+      PdfVisualCompare.assert_browser_match!(
+        Paths.fixture("html_to_pdf/browser_parity/preview_font_isolation.html"),
+        render_opts: [
+          fonts: fonts,
+          system_font_discovery: false,
+          asset_resolver: fn _ -> Render.contact_sheet(pdf, width: 120) end
+        ],
+        chromium_transform: &String.replace(&1, ["first.png", "second.png"], uri),
+        regions: [
+          first: {0, 0, 120, 64},
+          second: {120, 0, 120, 64},
+          regular: {0, 72, 120, 72},
+          heavy: {120, 72, 120, 72}
+        ],
+        max_changed_ratio: 0.01,
+        max_average_delta: 0.01
+      )
+
+    assert stats.page_count == 1
+    [first, second, regular, heavy] = hd(stats.pages).regions
+    assert first.native_ink_pixels == second.native_ink_pixels
+    assert heavy.native_ink_pixels > regular.native_ink_pixels
+  end
 
   test "a PDF preview preserves the page and a crop through the transformed border" do
     # Both source PDFs already have independent Poppler rasters in the shared comparison.
