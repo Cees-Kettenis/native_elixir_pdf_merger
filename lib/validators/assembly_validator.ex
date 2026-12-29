@@ -2,11 +2,11 @@ defmodule NativeElixirPdfUtilities.Validators.AssemblyValidator do
   @moduledoc false
 
   alias NativeElixirPdfUtilities.Pdf.ObjectMapping
-  alias NativeElixirPdfUtilities.Limits
   alias NativeElixirPdfUtilities.Diagnostics
   alias NativeElixirPdfUtilities.Validators.AssemblyAttachmentValidator
   alias NativeElixirPdfUtilities.Validators.AssemblyCatalogValidator
   alias NativeElixirPdfUtilities.Validators.AssemblyFormValidator
+  alias NativeElixirPdfUtilities.Validators.CollectionValidator
   alias NativeElixirPdfUtilities.Validators.FormActionValidator
   alias NativeElixirPdfUtilities.Validators.LinkActionValidator
   alias NativeElixirPdfUtilities.Validators.MergeValidator
@@ -24,9 +24,7 @@ defmodule NativeElixirPdfUtilities.Validators.AssemblyValidator do
   @spec target(term(), [atom()]) ::
           {:ok, PdfVersionValidator.target()} | {:error, Diagnostics.detailed_error()}
   def target(options, allowed \\ [:pdf_version]) do
-    if Keyword.keyword?(options) and
-         Enum.all?(Keyword.keys(options), &(&1 in allowed)) and
-         length(options) == length(Enum.uniq_by(options, &elem(&1, 0))) do
+    if match?({:ok, _}, CollectionValidator.options(options, allowed)) do
       PdfVersionValidator.target(options)
     else
       Diagnostics.error(:options, :invalid_options, "expected unique options #{inspect(allowed)}")
@@ -117,19 +115,10 @@ defmodule NativeElixirPdfUtilities.Validators.AssemblyValidator do
   @spec validate_output_size(non_neg_integer()) ::
           :ok | {:error, {atom(), Diagnostics.diagnostic()}}
   def validate_output_size(bytes) do
-    limit = min(Limits.get(:max_output_bytes), Limits.get(:max_input_bytes))
-
-    if bytes <= limit do
-      :ok
-    else
-      Diagnostics.error(
-        :assembly_write,
-        :resource_limit_exceeded,
-        "assembled PDF output requires #{bytes} bytes, exceeding min(max_output_bytes, max_input_bytes) (#{limit})",
-        operation: :assemble,
-        module: __MODULE__
-      )
-    end
+    PdfValidator.validate_output_size(bytes, :assembly_write,
+      operation: :assemble,
+      module: __MODULE__
+    )
   end
 
   @doc false

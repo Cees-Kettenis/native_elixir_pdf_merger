@@ -7,7 +7,7 @@ defmodule NativeElixirPdfUtilities.Info do
   field using the effective PDF version.
   """
 
-  alias NativeElixirPdfUtilities.Diagnostics
+  alias NativeElixirPdfUtilities.{Diagnostics, Operation}
   alias NativeElixirPdfUtilities.Pdf.InfoWriter
   alias NativeElixirPdfUtilities.Pdf.IncrementalWriter
   alias NativeElixirPdfUtilities.Pdf.Reader
@@ -47,13 +47,10 @@ defmodule NativeElixirPdfUtilities.Info do
   @spec get(binary(), keyword()) ::
           {:ok, info()} | {:error, {error_reason(), Diagnostics.diagnostic()}}
   def get(pdf, opts \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :get_info, fn ->
-      with {:ok, opts} <- InfoValidator.read_options(opts) |> own_error(:get_info),
-           {:ok, context} <- read_context(pdf, :get_info, opts[:password]),
-           {:ok, info} <-
-             InfoValidator.prepare_info(context, Keyword.get(opts, :source, :auto))
-             |> own_error(:get_info) do
-        {:ok, info}
+    Operation.run_with_context(__MODULE__, :get_info, fn ->
+      with {:ok, opts} <- InfoValidator.read_options(opts),
+           {:ok, context} <- Reader.read_context(pdf, opts[:password]) do
+        InfoValidator.prepare_info(context, Keyword.get(opts, :source, :auto))
       end
     end)
   end
@@ -62,9 +59,9 @@ defmodule NativeElixirPdfUtilities.Info do
   @spec version(binary(), keyword()) ::
           {:ok, String.t()} | {:error, {error_reason(), Diagnostics.diagnostic()}}
   def version(pdf, opts \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :version, fn ->
-      with {:ok, opts} <- ProtectionValidator.input_options(opts) |> own_error(:version),
-           {:ok, context} <- read_context(pdf, :version, opts[:password]) do
+    Operation.run_with_context(__MODULE__, :version, fn ->
+      with {:ok, opts} <- ProtectionValidator.input_options(opts),
+           {:ok, context} <- Reader.read_context(pdf, opts[:password]) do
         {:ok, PdfVersionValidator.format(context.declaration.version)}
       end
     end)
@@ -91,12 +88,11 @@ defmodule NativeElixirPdfUtilities.Info do
   @spec put(binary(), map() | keyword(), keyword()) ::
           {:ok, binary()} | {:error, {error_reason(), Diagnostics.diagnostic()}}
   def put(pdf, fields, opts \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :put_info, fn ->
-      with {:ok, target} <- IncrementalValidator.target(opts) |> own_error(:put_info),
-           {:ok, patch} <- InfoValidator.prepare_patch(fields) |> own_error(:put_info),
-           {:ok, context} <- read_context(pdf, :put_info, opts[:password]) do
+    Operation.run_with_context(__MODULE__, :put_info, fn ->
+      with {:ok, target} <- IncrementalValidator.target(opts),
+           {:ok, patch} <- InfoValidator.prepare_patch(fields),
+           {:ok, context} <- Reader.read_context(pdf, opts[:password]) do
         write_metadata(Map.put(context, :approval_edit, :metadata), patch, target)
-        |> own_error(:put_info)
       end
     end)
   end
@@ -121,9 +117,9 @@ defmodule NativeElixirPdfUtilities.Info do
   @spec page_count(binary(), keyword()) ::
           {:ok, non_neg_integer()} | {:error, {error_reason(), Diagnostics.diagnostic()}}
   def page_count(pdf, opts \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :page_count, fn ->
-      with {:ok, opts} <- ProtectionValidator.input_options(opts) |> own_error(:page_count),
-           {:ok, context} <- read_context(pdf, :page_count, opts[:password]) do
+    Operation.run_with_context(__MODULE__, :page_count, fn ->
+      with {:ok, opts} <- ProtectionValidator.input_options(opts),
+           {:ok, context} <- Reader.read_context(pdf, opts[:password]) do
         {:ok, length(context.pages)}
       end
     end)
@@ -141,11 +137,10 @@ defmodule NativeElixirPdfUtilities.Info do
   @spec page_sizes(binary(), keyword()) ::
           {:ok, [page_size()]} | {:error, {error_reason(), Diagnostics.diagnostic()}}
   def page_sizes(pdf, opts \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :page_sizes, fn ->
-      with {:ok, opts} <- ProtectionValidator.input_options(opts) |> own_error(:page_sizes),
-           {:ok, context} <- read_context(pdf, :page_sizes, opts[:password]),
-           {:ok, sizes} <- InfoValidator.prepare_page_sizes(context) |> own_error(:page_sizes) do
-        {:ok, sizes}
+    Operation.run_with_context(__MODULE__, :page_sizes, fn ->
+      with {:ok, opts} <- ProtectionValidator.input_options(opts),
+           {:ok, context} <- Reader.read_context(pdf, opts[:password]) do
+        InfoValidator.prepare_page_sizes(context)
       end
     end)
   end
@@ -159,32 +154,11 @@ defmodule NativeElixirPdfUtilities.Info do
   @spec encrypted?(binary()) ::
           {:ok, boolean()} | {:error, {error_reason(), Diagnostics.diagnostic()}}
   def encrypted?(pdf) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :encryption_status, fn ->
-      case Reader.probe(pdf) |> own_error(:encryption_status) do
+    Operation.run_with_context(__MODULE__, :encryption_status, fn ->
+      case Reader.probe(pdf) do
         {:ok, probe} -> {:ok, probe.encrypted?}
         {:error, _} = probe_error -> probe_error
       end
     end)
-  end
-
-  defp read_context(pdf, operation, password) do
-    case Reader.read_context(pdf, password) |> own_error(operation) do
-      {:ok, context} -> {:ok, context}
-      {:error, _} = reader_error -> reader_error
-    end
-  end
-
-  defp own_error(result, operation) do
-    case result do
-      {:error, {reason, diagnostic}} ->
-        {:error,
-         {reason,
-          diagnostic
-          |> Map.put(:operation, operation)
-          |> Map.put(:module, __MODULE__)}}
-
-      result ->
-        result
-    end
   end
 end

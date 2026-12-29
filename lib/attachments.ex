@@ -6,7 +6,7 @@ defmodule NativeElixirPdfUtilities.Attachments do
   scanning or content sanitization. Callers must approve attachment content.
   Retrieval returns bytes in memory.
   """
-  alias NativeElixirPdfUtilities.Diagnostics
+  alias NativeElixirPdfUtilities.{Diagnostics, Operation}
   alias NativeElixirPdfUtilities.Pdf.{AttachmentWriter, IncrementalWriter, Reader}
 
   alias NativeElixirPdfUtilities.Validators.{
@@ -19,26 +19,23 @@ defmodule NativeElixirPdfUtilities.Attachments do
   @spec list(binary()) :: {:ok, [map()]} | {:error, {atom(), Diagnostics.diagnostic()}}
   @spec list(binary(), keyword()) :: {:ok, [map()]} | {:error, {atom(), Diagnostics.diagnostic()}}
   def list(pdf, opts \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :list, fn ->
-      result =
-        with {:ok, opts} <- ProtectionValidator.input_options(opts),
-             {:ok, context} <- Reader.read_context(pdf, opts[:password]),
-             {:ok, existing} <- AttachmentValidator.inspect_document(context) do
-          {:ok,
-           Enum.map(
-             existing.files,
-             &Map.take(&1, [
-               :filename,
-               :description,
-               :mime_type,
-               :size,
-               :relationship,
-               :associations
-             ])
-           )}
-        end
-
-      own_error(result, :list)
+    Operation.run_with_context(__MODULE__, :list, fn ->
+      with {:ok, opts} <- ProtectionValidator.input_options(opts),
+           {:ok, context} <- Reader.read_context(pdf, opts[:password]),
+           {:ok, existing} <- AttachmentValidator.inspect_document(context) do
+        {:ok,
+         Enum.map(
+           existing.files,
+           &Map.take(&1, [
+             :filename,
+             :description,
+             :mime_type,
+             :size,
+             :relationship,
+             :associations
+           ])
+         )}
+      end
     end)
   end
 
@@ -46,35 +43,32 @@ defmodule NativeElixirPdfUtilities.Attachments do
   @spec extract(binary(), String.t(), keyword()) ::
           {:ok, binary()} | {:error, Diagnostics.detailed_error()}
   def extract(pdf, filename, opts \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :extract, fn ->
-      result =
-        with {:ok, opts} <- ProtectionValidator.input_options(opts),
-             {:ok, context} <- Reader.read_context(pdf, opts[:password]),
-             :ok <- ProtectionValidator.require_permission(context, :extract),
-             {:ok, existing} <- AttachmentValidator.inspect_document(context) do
-          case existing.files
-               |> Enum.filter(&(&1.filename == filename))
-               |> Enum.uniq_by(& &1.stream) do
-            [file] ->
-              Reader.decoded_stream(context.document, file.stream)
+    Operation.run_with_context(__MODULE__, :extract, fn ->
+      with {:ok, opts} <- ProtectionValidator.input_options(opts),
+           {:ok, context} <- Reader.read_context(pdf, opts[:password]),
+           :ok <- ProtectionValidator.require_permission(context, :extract),
+           {:ok, existing} <- AttachmentValidator.inspect_document(context) do
+        case existing.files
+             |> Enum.filter(&(&1.filename == filename))
+             |> Enum.uniq_by(& &1.stream) do
+          [file] ->
+            Reader.decoded_stream(context.document, file.stream)
 
-            [] ->
-              Diagnostics.error(
-                :attachments,
-                :invalid_attachment,
-                "embedded filename was not found"
-              )
+          [] ->
+            Diagnostics.error(
+              :attachments,
+              :invalid_attachment,
+              "embedded filename was not found"
+            )
 
-            _ ->
-              Diagnostics.error(
-                :attachments,
-                :invalid_attachment,
-                "embedded filename is ambiguous"
-              )
-          end
+          _ ->
+            Diagnostics.error(
+              :attachments,
+              :invalid_attachment,
+              "embedded filename is ambiguous"
+            )
         end
-
-      own_error(result, :extract)
+      end
     end)
   end
 
@@ -92,30 +86,17 @@ defmodule NativeElixirPdfUtilities.Attachments do
   @spec embed(binary(), [map()], keyword()) ::
           {:ok, binary()} | {:error, {atom(), Diagnostics.diagnostic()}}
   def embed(pdf, attachments, opts \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :embed, fn ->
-      result =
-        with {:ok, attachments, request} <- AttachmentValidator.prepare(attachments, opts, pdf),
-             {:ok, context} <- Reader.read_admitted(pdf, opts[:password]),
-             {:ok, existing} <- AttachmentValidator.inspect_document(context),
-             target = IncrementalValidator.effective_target(context, request),
-             :ok <- AttachmentValidator.prepare_write(context, existing, attachments, target) do
-          case attachments do
-            [] -> IncrementalWriter.write(context, [], request)
-            _ -> AttachmentWriter.write(context, existing, attachments, target)
-          end
+    Operation.run_with_context(__MODULE__, :embed, fn ->
+      with {:ok, attachments, request} <- AttachmentValidator.prepare(attachments, opts, pdf),
+           {:ok, context} <- Reader.read_admitted(pdf, opts[:password]),
+           {:ok, existing} <- AttachmentValidator.inspect_document(context),
+           target = IncrementalValidator.effective_target(context, request),
+           :ok <- AttachmentValidator.prepare_write(context, existing, attachments, target) do
+        case attachments do
+          [] -> IncrementalWriter.write(context, [], request)
+          _ -> AttachmentWriter.write(context, existing, attachments, target)
         end
-
-      own_error(result, :embed)
+      end
     end)
-  end
-
-  defp own_error(result, operation) do
-    case result do
-      {:error, {reason, diagnostic}} ->
-        {:error, {reason, Map.merge(diagnostic, %{module: __MODULE__, operation: operation})}}
-
-      success ->
-        success
-    end
   end
 end

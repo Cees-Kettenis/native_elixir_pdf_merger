@@ -1,7 +1,7 @@
 defmodule NativeElixirPdfUtilities.Compare.Geometry do
   @moduledoc false
 
-  alias NativeElixirPdfUtilities.Validators.StampValidator
+  alias NativeElixirPdfUtilities.Validators.PdfPageGeometryValidator
 
   @doc false
   @spec pages(map()) :: {:ok, [map()]} | {:error, {atom(), map()}}
@@ -9,7 +9,7 @@ defmodule NativeElixirPdfUtilities.Compare.Geometry do
     context.pages
     |> Enum.with_index(1)
     |> Enum.reduce_while({:ok, []}, fn {page, number}, {:ok, pages} ->
-      case StampValidator.prepare_page(context.document, page, number) do
+      case PdfPageGeometryValidator.normalized_page(context.document, page, number) do
         {:ok, prepared} ->
           geometry =
             Map.take(prepared, [:media_box, :crop_box, :rotation, :user_unit, :width, :height])

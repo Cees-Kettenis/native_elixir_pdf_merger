@@ -7,7 +7,7 @@ defmodule NativeElixirPdfUtilities.Validators.RenderValidator do
     CollectionValidator,
     PdfValidator,
     ProtectionValidator,
-    StampValidator,
+    PdfPageGeometryValidator,
     SvgValidator,
     TransformValidator
   }
@@ -25,11 +25,7 @@ defmodule NativeElixirPdfUtilities.Validators.RenderValidator do
         _ -> [:dpi, :height, :region | @common]
       end
 
-    with {:ok, count} <- CollectionValidator.bounded_length(opts, length(allowed)),
-         true <- Keyword.keyword?(opts),
-         supplied = Map.new(opts),
-         true <- map_size(supplied) == count,
-         [] <- Map.keys(supplied) -- allowed do
+    with {:ok, supplied} <- CollectionValidator.options(opts, allowed) do
       background = Map.get(supplied, :background, :white)
       annotations = Map.get(supplied, :annotations, true)
       format = Map.get(supplied, :format, :png)
@@ -176,7 +172,8 @@ defmodule NativeElixirPdfUtilities.Validators.RenderValidator do
   defp prepare_tiles(document, pages, selected, region, sizing) do
     selected
     |> Enum.reduce_while({:ok, []}, fn number, {:ok, tiles} ->
-      with {:ok, page} <- StampValidator.prepare_page(document, elem(pages, number - 1), number),
+      with {:ok, page} <-
+             PdfPageGeometryValidator.normalized_page(document, elem(pages, number - 1), number),
            {:ok, tile} <- fit(page, region, sizing) do
         {:cont, {:ok, [tile | tiles]}}
       else

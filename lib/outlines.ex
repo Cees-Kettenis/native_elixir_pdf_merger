@@ -8,7 +8,7 @@ defmodule NativeElixirPdfUtilities.Outlines do
   relative font sizes.
   """
 
-  alias NativeElixirPdfUtilities.Diagnostics
+  alias NativeElixirPdfUtilities.{Diagnostics, Operation}
   alias NativeElixirPdfUtilities.Pdf.IncrementalWriter
   alias NativeElixirPdfUtilities.Pdf.OutlineDetector
   alias NativeElixirPdfUtilities.Pdf.OutlineWriter
@@ -58,13 +58,11 @@ defmodule NativeElixirPdfUtilities.Outlines do
   @spec get(binary(), keyword()) ::
           {:ok, [item()]} | {:error, {error_reason(), Diagnostics.diagnostic()}}
   def get(pdf, opts \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :get_outlines, fn ->
+    Operation.run_with_context(__MODULE__, :get_outlines, fn ->
       with {:ok, opts} <- ProtectionValidator.input_options(opts),
            {:ok, context} <- Reader.read_context(pdf, opts[:password]),
            {:ok, items} <- OutlineValidator.extract(context) do
         {:ok, items}
-      else
-        {:error, error} -> owned_error(error, :get_outlines)
       end
     end)
   end
@@ -86,13 +84,11 @@ defmodule NativeElixirPdfUtilities.Outlines do
   @spec put(binary(), [item_input()], keyword()) ::
           {:ok, binary()} | {:error, {error_reason(), Diagnostics.diagnostic()}}
   def put(pdf, items, opts \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :put_outlines, fn ->
+    Operation.run_with_context(__MODULE__, :put_outlines, fn ->
       with {:ok, target} <- IncrementalValidator.target(opts),
            {:ok, context} <- Reader.read_context(pdf, opts[:password]),
            {:ok, updated} <- write_items(context, items, target) do
         {:ok, updated}
-      else
-        {:error, error} -> owned_error(error, :put_outlines)
       end
     end)
   end
@@ -109,13 +105,11 @@ defmodule NativeElixirPdfUtilities.Outlines do
   @spec detect(binary(), keyword()) ::
           {:ok, [item()]} | {:error, {error_reason(), Diagnostics.diagnostic()}}
   def detect(pdf, opts \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :detect_outlines, fn ->
+    Operation.run_with_context(__MODULE__, :detect_outlines, fn ->
       with {:ok, opts} <- ProtectionValidator.input_options(opts),
            {:ok, context} <- Reader.read_context(pdf, opts[:password]),
            {:ok, items} <- detect_items(context) do
         {:ok, items}
-      else
-        {:error, error} -> owned_error(error, :detect_outlines)
       end
     end)
   end
@@ -131,7 +125,7 @@ defmodule NativeElixirPdfUtilities.Outlines do
   @spec automatic(binary(), keyword()) ::
           {:ok, binary()} | {:error, {error_reason(), Diagnostics.diagnostic()}}
   def automatic(pdf, opts \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :automatic_outlines, fn ->
+    Operation.run_with_context(__MODULE__, :automatic_outlines, fn ->
       with {:ok, target} <- IncrementalValidator.target(opts),
            {:ok, context} <- Reader.read_context(pdf, opts[:password]),
            :ok <-
@@ -142,8 +136,6 @@ defmodule NativeElixirPdfUtilities.Outlines do
            {:ok, items} <- detect_items(context),
            {:ok, updated} <- write_items(context, items, target) do
         {:ok, updated}
-      else
-        {:error, error} -> owned_error(error, :automatic_outlines)
       end
     end)
   end
@@ -175,13 +167,5 @@ defmodule NativeElixirPdfUtilities.Outlines do
              do: OutlineWriter.write(context, items, target)
       end
     end
-  end
-
-  defp owned_error({reason, diagnostic}, operation) do
-    {:error,
-     {reason,
-      diagnostic
-      |> Map.put(:operation, operation)
-      |> Map.put(:module, __MODULE__)}}
   end
 end

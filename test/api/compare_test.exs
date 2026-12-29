@@ -219,6 +219,30 @@ defmodule NativeElixirPdfUtilities.CompareTest do
     assert {:ok, result} = Compare.compare(original, revised)
     assert {:ok, ^result} = Compare.compare_files(old, new)
     assert {:error, {:invalid_options, %{source: "original"}}} = Compare.compare_files(nil, new)
+
+    assert {:ok, saved} = Info.put(revised, title: "Probe")
+    File.write!(new, :binary.replace(saved, "(Probe)", "1234567"))
+
+    for {left, right} <- [{old, new}, {new, old}] do
+      assert {:error,
+              {:invalid_pdf_input,
+               %{stage: :info, operation: :compare_files, module: Compare, source: ^new}}} =
+               Compare.compare_files(left, right, ignore_metadata: false)
+    end
+
+    assert {:ok, context} = Reader.read_validated(revised)
+    page = hd(context.pages)
+    {id, gen} = page.ref
+    invalid = Map.put(page.dictionary, "MediaBox", [0, 0, 0, 10])
+    assert {:ok, bad} = IncrementalWriter.write(context, [{id, gen, {:value, invalid}}])
+    File.write!(new, bad)
+
+    assert {:error, {:invalid_pdf_input, %{source: ^new, message: message}}} =
+             Compare.compare_files(old, new)
+
+    assert message =~ "page 1"
+    refute message =~ "stamp"
+    assert {:error, {:invalid_pdf_input, %{source: "revised"}}} = Compare.compare(original, bad)
   end
 
   test "both inputs require authentication and extraction permission even for equal bytes" do

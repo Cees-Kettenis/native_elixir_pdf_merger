@@ -68,44 +68,23 @@ defmodule NativeElixirPdfUtilities.Render do
   def contact_sheet(pdf, opts \\ []), do: run(:contact_sheet, pdf, nil, opts)
 
   defp run(operation, input, number, opts) do
-    Operation.run(__MODULE__, operation, fn ->
+    Operation.run_with_context(__MODULE__, operation, fn ->
       kind = if operation == :page_file, do: :page, else: operation
 
-      result =
-        PdfValidator.with_reader_budget(fn ->
-          with {:ok, options} <- RenderValidator.options(kind, number, opts),
-               {:ok, pdf} <- read(operation, input),
-               {:ok, context} <- Reader.read_context(pdf, options.password),
-               :ok <- ProtectionValidator.require_permission(context, :extract),
-               {:ok, layouts} <- RenderValidator.layout(context, options) do
-            FontValidator.with_document_memo(fn ->
-              render(context, layouts, options, operation)
-            end)
-          end
-        end)
-
-      case result do
-        {:error, {reason, diagnostic}} ->
-          {:error, {reason, Map.merge(diagnostic, %{operation: operation, module: __MODULE__})}}
-
-        success ->
-          success
-      end
+      PdfValidator.with_reader_budget(fn ->
+        with {:ok, options} <- RenderValidator.options(kind, number, opts),
+             {:ok, pdf} <-
+               if(operation == :page_file, do: FileReader.read_input(input), else: {:ok, input}),
+             {:ok, context} <- Reader.read_context(pdf, options.password),
+             :ok <- ProtectionValidator.require_permission(context, :extract),
+             {:ok, layouts} <- RenderValidator.layout(context, options) do
+          FontValidator.with_document_memo(fn ->
+            render(context, layouts, options, operation)
+          end)
+        end
+      end)
     end)
-  end
-
-  defp read(operation, input) do
-    if operation == :page_file do
-      case FileReader.read(input, :remaining_input) do
-        {:error, reason} when is_atom(reason) ->
-          Diagnostics.error(:file, reason, "file read failed: #{reason}", source: input)
-
-        result ->
-          result
-      end
-    else
-      {:ok, input}
-    end
+    |> Diagnostics.with_source(if operation == :page_file, do: input)
   end
 
   defp render(context, layouts, options, operation) do

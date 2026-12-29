@@ -1870,7 +1870,15 @@ Before After"} =
 
     missing = Path.join(System.tmp_dir!(), "native-elixir-pdf-missing.pdf")
 
-    assert {:error, {:enoent, %{source: ^missing, operation: :read, module: Text}}} =
+    assert {:error,
+            {:enoent,
+             %{
+               stage: :file,
+               reason: :enoent,
+               source: ^missing,
+               operation: :extract_file,
+               module: Text
+             }}} =
              Text.extract_file(missing)
   end
 
@@ -2540,7 +2548,15 @@ Before After"} =
 
     missing = Path.join(System.tmp_dir!(), "native-elixir-pdf-missing-spans.pdf")
 
-    assert {:error, {:enoent, %{source: ^missing, operation: :read, module: Text}}} =
+    assert {:error,
+            {:enoent,
+             %{
+               stage: :file,
+               reason: :enoent,
+               source: ^missing,
+               operation: :extract_file_spans,
+               module: Text
+             }}} =
              Text.extract_file_spans(missing)
   end
 

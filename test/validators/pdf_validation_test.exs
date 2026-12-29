@@ -12,6 +12,23 @@ defmodule NativeElixirPdfUtilities.PdfValidationTest do
 
   @fixture_directory Paths.fixture("pdf_reader")
 
+  test "merged names skip reserved suffixes and charge each attempted name" do
+    alias NativeElixirPdfUtilities.TestSupport.ResourceBudget
+
+    for {kind, name, reserved, expected, work} <- [
+          {:field, "city", ["city_2", "city_2_2"], "city_2_3", 3},
+          {:attachment, "a.b", ["a_2.b", "a_2_2.b"], "a_2_3.b", 18},
+          {:attachment, "a", ["a_2"], "a_2_2", 8}
+        ] do
+      assert {^expected, ^work} =
+               ResourceBudget.measure(:max_work, fn ->
+                 PdfValidator.with_reader_budget(fn ->
+                   MergeValidator.available_name(name, 2, MapSet.new(reserved), kind)
+                 end)
+               end)
+    end
+  end
+
   test "name classification resolves generation-aware chains without treating strings or cycles as names" do
     document = %{
       objects: %{

@@ -30,11 +30,7 @@ defmodule NativeElixirPdfUtilities.Validators.CompareValidator do
   @doc false
   @spec options(term(), atom()) :: {:ok, map()} | {:error, Diagnostics.detailed_error()}
   def options(opts, operation) do
-    with {:ok, count} <- CollectionValidator.bounded_length(opts, map_size(@defaults)),
-         true <- Keyword.keyword?(opts),
-         provided = Map.new(opts),
-         true <- map_size(provided) == count,
-         [] <- Map.keys(provided) -- Map.keys(@defaults) do
+    with {:ok, provided} <- CollectionValidator.options(opts, Map.keys(@defaults)) do
       defaults =
         if provided[:mode] == :content,
           do: %{@defaults | compare_layout: false, ignore_whitespace: true},

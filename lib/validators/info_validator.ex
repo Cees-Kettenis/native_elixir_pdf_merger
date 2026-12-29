@@ -12,6 +12,7 @@ defmodule NativeElixirPdfUtilities.Validators.InfoValidator do
   alias NativeElixirPdfUtilities.Limits
   alias NativeElixirPdfUtilities.Pdf.InfoCodec
   alias NativeElixirPdfUtilities.Validators.PdfDateValidator
+  alias NativeElixirPdfUtilities.Validators.PdfPageGeometryValidator
   alias NativeElixirPdfUtilities.Validators.PdfValidator
   alias NativeElixirPdfUtilities.Validators.PdfVersionValidator
   alias NativeElixirPdfUtilities.Validators.CollectionValidator
@@ -90,16 +91,16 @@ defmodule NativeElixirPdfUtilities.Validators.InfoValidator do
   @doc false
   @spec read_options(term()) :: {:ok, keyword()} | {:error, Diagnostics.detailed_error()}
   def read_options(opts) do
-    if Keyword.keyword?(opts) and
-         Keyword.get_values(opts, :source) in [[], [:auto], [:info], [:prefer_xmp]] do
-      with {:ok, _} <- ProtectionValidator.input_options(Keyword.delete(opts, :source)),
-           do: {:ok, opts}
-    else
-      Diagnostics.error(
-        :options,
-        :invalid_options,
-        "expected an optional password and a metadata source of :auto, :info or :prefer_xmp"
-      )
+    with {:ok, opts} <- ProtectionValidator.input_options(opts, [:source]) do
+      if Keyword.get(opts, :source, :auto) in [:auto, :info, :prefer_xmp] do
+        {:ok, opts}
+      else
+        Diagnostics.error(
+          :options,
+          :invalid_options,
+          "expected an optional password and a metadata source of :auto, :info or :prefer_xmp"
+        )
+      end
     end
   end
 
@@ -413,87 +414,29 @@ defmodule NativeElixirPdfUtilities.Validators.InfoValidator do
 
   defp prepare_page_size(document, page, page_number) do
     case page do
-      %{dictionary: dictionary, media_box: media_box, rotate: rotate} ->
-        with {:ok, [left, bottom, right, top]} <-
-               PdfValidator.number_array(document, media_box, 4),
-             true <- right > left and top > bottom,
-             {:ok, rotation} <- normalized_rotation(document, rotate),
-             {:ok, user_unit} <- normalized_user_unit(document, dictionary),
-             {:ok, media_left} <- PdfValidator.float_number(left),
-             {:ok, media_bottom} <- PdfValidator.float_number(bottom),
-             {:ok, media_right} <- PdfValidator.float_number(right),
-             {:ok, media_top} <- PdfValidator.float_number(top) do
-          unrotated_width = (right - left) * user_unit
-          unrotated_height = (top - bottom) * user_unit
+      %{dictionary: _, media_box: _, rotate: _} ->
+        with {:ok, geometry} <-
+               PdfPageGeometryValidator.prepare(document, page, page_number, :media) do
+          [left, bottom, right, top] = geometry.media_box
 
-          {width, height} =
-            case rotation in [90, 270] do
-              true -> {unrotated_height, unrotated_width}
-              false -> {unrotated_width, unrotated_height}
-            end
-
-          if width > 0 and height > 0 do
-            {:ok,
-             %{
-               page_number: page_number,
-               width: width,
-               height: height,
-               unit: :point,
-               rotation: rotation,
-               media_box: %{
-                 left: media_left,
-                 bottom: media_bottom,
-                 right: media_right,
-                 top: media_top
-               }
-             }}
-          else
-            page_error(page_number, "has unrepresentable physical page geometry")
-          end
-        else
-          {:error, :user_unit} ->
-            page_error(page_number, "has a UserUnit value that is not a positive number")
-
-          {:error, :user_unit_range} ->
-            page_error(
-              page_number,
-              "has a UserUnit outside the representable max_numeric_magnitude range"
-            )
-
-          :error ->
-            page_error(page_number, "has unrepresentable MediaBox geometry")
-
-          _ ->
-            page_error(page_number, "has a malformed effective MediaBox or Rotate value")
+          {:ok,
+           %{
+             page_number: page_number,
+             width: geometry.width,
+             height: geometry.height,
+             unit: :point,
+             rotation: geometry.rotation,
+             media_box: %{
+               left: left * 1.0,
+               bottom: bottom * 1.0,
+               right: right * 1.0,
+               top: top * 1.0
+             }
+           }}
         end
 
       _ ->
         page_error(page_number, "context is malformed")
-    end
-  rescue
-    ArithmeticError -> page_error(page_number, "has unrepresentable physical page geometry")
-  end
-
-  defp normalized_rotation(document, value) do
-    case PdfValidator.resolve(document, value || 0) do
-      {:ok, rotation} when is_integer(rotation) and rem(rotation, 90) == 0 ->
-        {:ok, Integer.mod(rotation, 360)}
-
-      _ ->
-        :error
-    end
-  end
-
-  defp normalized_user_unit(document, dictionary) do
-    case PdfValidator.optional_entry(document, dictionary, "UserUnit", 1) do
-      {:ok, user_unit} when is_number(user_unit) and user_unit > 0 ->
-        case PdfValidator.float_number(user_unit) do
-          {:ok, value} -> {:ok, value}
-          :error -> {:error, :user_unit_range}
-        end
-
-      _ ->
-        {:error, :user_unit}
     end
   end
 

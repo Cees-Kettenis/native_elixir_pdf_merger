@@ -14,6 +14,7 @@ defmodule NativeElixirPdfUtilities.Validators.MergeValidator do
   alias NativeElixirPdfUtilities.Validators.LinkActionValidator
   alias NativeElixirPdfUtilities.Validators.OutlineValidator
   alias NativeElixirPdfUtilities.Validators.OptionalContentValidator
+  alias NativeElixirPdfUtilities.Validators.PdfPageGeometryValidator
   alias NativeElixirPdfUtilities.Validators.PdfValidator
 
   @typedoc "A parsed object retained for merge serialization."
@@ -55,6 +56,31 @@ defmodule NativeElixirPdfUtilities.Validators.MergeValidator do
 
   @typedoc false
   @type assembly_input :: input_context(PdfValidator.ref())
+
+  @doc "Allocates a name for a colliding field or attachment, keeping any filename extension last."
+  @spec available_name(binary(), pos_integer(), MapSet.t(binary()), :field | :attachment) ::
+          binary()
+  def available_name(name, index, used, kind) do
+    case kind do
+      :field ->
+        available_name("#{name}_#{index}", "", used, 1, 1)
+
+      :attachment ->
+        extension = Path.extname(name)
+        stem = binary_part(name, 0, byte_size(name) - byte_size(extension))
+        base = "#{stem}_#{index}"
+        available_name(base, extension, used, byte_size(base) + byte_size(extension) + 1, 1)
+    end
+  end
+
+  defp available_name(base, extension, used, work, attempt) do
+    PdfValidator.charge_reader_budget(:max_work, work)
+    name = if attempt == 1, do: base <> extension, else: "#{base}_#{attempt}#{extension}"
+
+    if MapSet.member?(used, name),
+      do: available_name(base, extension, used, work, attempt + 1),
+      else: name
+  end
 
   @doc """
   Validates the public merge input boundary.
@@ -252,15 +278,15 @@ defmodule NativeElixirPdfUtilities.Validators.MergeValidator do
     end
   end
 
-  defp validate_generated_entry_count(start_id) do
-    case start_id <= merged_output_entry_limit() do
-      true -> :ok
-      false -> resource_limit_error("merged object count exceeds the limit")
+  defp validate_generated_entry_count(size) do
+    case PdfValidator.validate_object_capacity(size, size) do
+      :ok -> :ok
+      {:error, _} -> resource_limit_error("merged object count exceeds the limit")
     end
   end
 
   defp allocate_dense_ids(objects, next_id, destination) do
-    output_entry_limit = merged_output_entry_limit()
+    output_entry_limit = Limits.get(:max_entries)
 
     Enum.reduce_while(objects, {:ok, %{}, next_id}, fn object, {:ok, id_map, next_id} ->
       case object do
@@ -279,10 +305,6 @@ defmodule NativeElixirPdfUtilities.Validators.MergeValidator do
           {:halt, error(:reference_remapping, "merge remapping inputs are malformed")}
       end
     end)
-  end
-
-  defp merged_output_entry_limit do
-    Limits.get(:max_entries)
   end
 
   defp validate_combined_outlines(inputs, page_count) do
@@ -309,10 +331,7 @@ defmodule NativeElixirPdfUtilities.Validators.MergeValidator do
 
     generated_objects = if outline_items == 0, do: 0, else: outline_items + 1
 
-    case next_id + generated_objects <= merged_output_entry_limit() do
-      true -> :ok
-      false -> resource_limit_error("merged object count exceeds the limit")
-    end
+    validate_generated_entry_count(next_id + generated_objects)
   end
 
   @doc """
@@ -359,10 +378,8 @@ defmodule NativeElixirPdfUtilities.Validators.MergeValidator do
     Enum.reduce_while(pages, {:ok, %{}}, fn page, {:ok, inheritances} ->
       page_number = elem(page.ref, 0)
 
-      with {:ok, media_box} <-
-             resolved_rectangle(document, page.media_box, "MediaBox", page_number),
-           {:ok, crop_box} <- optional_rectangle(document, page.crop_box, "CropBox", page_number),
-           {:ok, rotate} <- resolved_rotation(document, page.rotate, page_number),
+      with {:ok, %{media_box: media_box, crop_box: crop_box, rotate: rotate}} <-
+             PdfPageGeometryValidator.prepare(document, page, page_number, :visible),
            :ok <- validate_resources(document, page.resources, page_number),
            {:ok, resources} <- inherited_tokens(page, "Resources", object_by_ref),
            :ok <- validate_page_rewrite_target(document, object_by_ref, page.ref) do
@@ -387,60 +404,6 @@ defmodule NativeElixirPdfUtilities.Validators.MergeValidator do
         {:error, _} = page_error -> {:halt, page_error}
       end
     end)
-  end
-
-  defp resolved_rectangle(document, value, name, page) do
-    case value do
-      nil ->
-        Diagnostics.error(
-          :page_tree,
-          :invalid_pdf_input,
-          "page #{page} is missing an effective #{name}",
-          source: "page #{page}"
-        )
-
-      value ->
-        case PdfValidator.number_array(document, value, 4) do
-          {:ok, numbers} ->
-            {:ok, numbers}
-
-          _ ->
-            Diagnostics.error(
-              :page_tree,
-              :invalid_pdf_input,
-              "page #{page} has a malformed effective #{name}",
-              source: "page #{page}"
-            )
-        end
-    end
-  end
-
-  defp optional_rectangle(document, value, name, page) do
-    case value do
-      nil -> {:ok, nil}
-      value -> resolved_rectangle(document, value, name, page)
-    end
-  end
-
-  defp resolved_rotation(document, value, page) do
-    case value do
-      nil ->
-        {:ok, nil}
-
-      value ->
-        case PdfValidator.resolve(document, value) do
-          {:ok, rotation} when is_integer(rotation) and rem(rotation, 90) == 0 ->
-            {:ok, rotation}
-
-          _ ->
-            Diagnostics.error(
-              :page_tree,
-              :invalid_pdf_input,
-              "page #{page} has a malformed effective Rotate",
-              source: "page #{page}"
-            )
-        end
-    end
   end
 
   defp validate_resources(document, value, page) do

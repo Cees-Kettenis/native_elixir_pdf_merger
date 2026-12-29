@@ -114,6 +114,25 @@ defmodule NativeElixirPdfUtilities.Validators.PdfValidator do
     end
   end
 
+  @doc "Checks that a generated PDF can be written and accepted as input under the same limits."
+  @spec validate_output_size(non_neg_integer(), atom(), [diagnostic_option()]) ::
+          :ok | {:error, Diagnostics.detailed_error()}
+  def validate_output_size(bytes, stage, opts \\ []) do
+    limits = Limits.effective()
+    limit = min(limits.max_input_bytes, limits.max_output_bytes)
+
+    if bytes <= limit do
+      :ok
+    else
+      error(
+        stage,
+        :resource_limit_exceeded,
+        "PDF output requires #{bytes} bytes, exceeding min(max_input_bytes, max_output_bytes) (#{limit})",
+        opts
+      )
+    end
+  end
+
   @doc "Checks cross-reference capacity, including the free object-zero entry and the allocated ID range."
   @spec validate_object_capacity(non_neg_integer(), pos_integer(), [diagnostic_option()]) ::
           :ok | {:error, {atom(), Diagnostics.diagnostic()}}
@@ -173,12 +192,18 @@ defmodule NativeElixirPdfUtilities.Validators.PdfValidator do
   @spec validate_serialized_number(number()) ::
           :ok | {:error, {atom(), Diagnostics.diagnostic()}}
   def validate_serialized_number(value) do
+    with {:ok, _} <- encode_number(value), do: :ok
+  end
+
+  @doc "Returns a PDF number without losing precision, subject to the reader's numeric limits."
+  @spec encode_number(number()) :: {:ok, binary()} | {:error, Diagnostics.detailed_error()}
+  def encode_number(value) do
     if valid_number?(value) do
       {:ok, encoded} = InfoCodec.serialize_value(value)
 
       case validate_reader_size(IO.iodata_length(encoded), :max_numeric_token_bytes) do
         :ok ->
-          :ok
+          {:ok, encoded}
 
         {:error, {reason, _diagnostic}} ->
           Diagnostics.error(
@@ -1796,8 +1821,8 @@ defmodule NativeElixirPdfUtilities.Validators.PdfValidator do
                    traversal,
                    opts
                  ),
-               {:ok, type} <- resolve(document, Map.get(dictionary, "Type"), opts) do
-            inherited = inherit_page_values(dictionary, ref, inherited)
+               {:ok, type} <- resolve(document, Map.get(dictionary, "Type"), opts),
+               {:ok, inherited} <- inherit_page_values(document, dictionary, ref, inherited, opts) do
             ancestors = Map.put(ancestors, ref, true)
             traversal = %{traversal | seen: Map.put(traversal.seen, ref, true)}
 
@@ -1992,11 +2017,19 @@ defmodule NativeElixirPdfUtilities.Validators.PdfValidator do
     end
   end
 
-  defp inherit_page_values(dictionary, ref, inherited) do
-    Enum.reduce(@inheritable_page_keys, inherited, fn key, inherited ->
-      case Map.get(dictionary, key) do
-        nil -> inherited
-        value -> Map.put(inherited, key, %{value: value, source_ref: ref})
+  # A null dictionary entry is absent even when supplied by an indirect object.
+  # Keep non-null references intact so operations can reuse the declaring object.
+  defp inherit_page_values(document, dictionary, ref, inherited, opts) do
+    Enum.reduce_while(@inheritable_page_keys, {:ok, inherited}, fn key, {:ok, inherited} ->
+      value = Map.get(dictionary, key)
+
+      resolved =
+        if match?({:ref, _}, value), do: resolve(document, value, opts), else: {:ok, value}
+
+      case resolved do
+        {:ok, nil} -> {:cont, {:ok, inherited}}
+        {:error, {:resource_limit_exceeded, _}} = failure -> {:halt, failure}
+        _ -> {:cont, {:ok, Map.put(inherited, key, %{value: value, source_ref: ref})}}
       end
     end)
   end

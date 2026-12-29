@@ -1,12 +1,12 @@
 defmodule NativeElixirPdfUtilities.Validators.IncrementalValidator do
   @moduledoc false
 
-  alias NativeElixirPdfUtilities.Limits
   alias NativeElixirPdfUtilities.Diagnostics
   alias NativeElixirPdfUtilities.Pdf.IncrementalWriter
 
   alias NativeElixirPdfUtilities.Validators.{
     AttachmentValidator,
+    CollectionValidator,
     FormTextValidator,
     InfoValidator,
     OutlineValidator,
@@ -23,9 +23,7 @@ defmodule NativeElixirPdfUtilities.Validators.IncrementalValidator do
   @doc "Validates revision options and distinguishes omission from an explicit version target."
   @spec target(term()) :: {:ok, request()} | {:error, Diagnostics.detailed_error()}
   def target(options) do
-    if Keyword.keyword?(options) and
-         Enum.all?(Keyword.keys(options), &(&1 in [:pdf_version, :password])) and
-         length(options) == length(Enum.uniq(Keyword.keys(options))) do
+    if match?({:ok, _}, CollectionValidator.options(options, [:pdf_version, :password])) do
       with :ok <-
              NativeElixirPdfUtilities.Validators.ProtectionValidator.validate_password(
                options[:password]
@@ -268,17 +266,7 @@ defmodule NativeElixirPdfUtilities.Validators.IncrementalValidator do
   @spec validate_output_size(non_neg_integer()) ::
           :ok | {:error, {atom(), Diagnostics.diagnostic()}}
   def validate_output_size(bytes) do
-    limit = min(Limits.get(:max_input_bytes), Limits.get(:max_output_bytes))
-
-    if bytes <= limit do
-      :ok
-    else
-      Diagnostics.error(
-        :incremental_write,
-        :resource_limit_exceeded,
-        "incremental PDF output requires #{bytes} bytes, exceeding min(max_input_bytes, max_output_bytes) (#{limit})"
-      )
-    end
+    PdfValidator.validate_output_size(bytes, :incremental_write)
   end
 
   @doc false

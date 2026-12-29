@@ -101,70 +101,44 @@ defmodule NativeElixirPdfUtilities.Compare do
   def visual(original, revised, opts \\ []), do: run(:visual, original, revised, opts)
 
   defp run(operation, original, revised, opts) do
-    Operation.run(__MODULE__, operation, fn ->
-      result =
-        PdfValidator.with_reader_budget(fn ->
-          with {:ok, options} <- CompareValidator.options(opts, operation),
-               {:ok, left} <- open(original, operation, options.original_password, :original),
-               {:ok, right} <- open(revised, operation, options.revised_password, :revised),
-               {:ok, report} <- compare_contexts(left, right, options) do
-            cond do
-              operation == :visual ->
-                ComparisonWriter.write(left, right, report, options)
+    Operation.run_with_context(__MODULE__, operation, fn ->
+      PdfValidator.with_reader_budget(fn ->
+        with {:ok, options} <- CompareValidator.options(opts, operation),
+             {:ok, left} <- open(original, operation, options.original_password, :original),
+             {:ok, right} <- open(revised, operation, options.revised_password, :revised),
+             {:ok, report} <- compare_contexts(left, right, options) do
+          cond do
+            operation == :visual ->
+              ComparisonWriter.write(left, right, report, options)
 
-              options.include_pdf ->
-                with {:ok, pdf} <- ComparisonWriter.write(left, right, report, options) do
-                  {:ok, Map.put(report, :pdf, pdf)}
-                end
+            options.include_pdf ->
+              with {:ok, pdf} <- ComparisonWriter.write(left, right, report, options) do
+                {:ok, Map.put(report, :pdf, pdf)}
+              end
 
-              true ->
-                {:ok, report}
-            end
+            true ->
+              {:ok, report}
           end
-        end)
-
-      case result do
-        {:error, {reason, diagnostic}} ->
-          {:error, {reason, Map.merge(diagnostic, %{operation: operation, module: __MODULE__})}}
-
-        success ->
-          success
-      end
+        end
+      end)
     end)
   end
 
   defp open(input, operation, password, side) do
-    result =
-      with {:ok, pdf} <- read_input(input, operation),
-           {:ok, context} <- Reader.read_context(pdf, password),
-           :ok <- ProtectionValidator.require_permission(context, :extract),
-           {:ok, pages} <- Geometry.pages(context) do
-        {:ok, Map.put(context, :comparison_sizes, Map.new(pages, &{&1.number, &1}))}
-      end
+    file? = operation == :compare_files
+    source = if file? and is_binary(input), do: input, else: to_string(side)
 
-    case result do
-      {:error, {reason, diagnostic}} ->
-        source =
-          if operation == :compare_files and is_binary(input), do: input, else: to_string(side)
-
-        {:error, {reason, Map.put(diagnostic, :source, source)}}
-
-      success ->
-        success
-    end
-  end
-
-  defp read_input(input, operation) do
-    if operation == :compare_files do
-      case FileReader.read(input, :remaining_input) do
-        {:error, reason} when is_atom(reason) ->
-          Diagnostics.error(:file, reason, "file read failed: #{reason}")
-
-        result ->
-          result
-      end
+    with {:ok, pdf} <- if(file?, do: FileReader.read_input(input), else: {:ok, input}),
+         {:ok, context} <- Reader.read_context(pdf, password),
+         :ok <- ProtectionValidator.require_permission(context, :extract),
+         {:ok, pages} <- Geometry.pages(context) do
+      {:ok,
+       Map.merge(context, %{
+         comparison_source: source,
+         comparison_sizes: Map.new(pages, &{&1.number, &1})
+       })}
     else
-      {:ok, input}
+      error -> Diagnostics.with_source(error, source, :replace)
     end
   end
 
@@ -220,8 +194,7 @@ defmodule NativeElixirPdfUtilities.Compare do
          |> Map.merge(%{tokens: words, warnings: warnings})
        end)}
     else
-      {:error, {reason, diagnostic}} ->
-        {:error, {reason, Diagnostics.with_context(diagnostic, source: to_string(side))}}
+      error -> Diagnostics.with_source(error, context.comparison_source)
     end
   end
 

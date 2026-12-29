@@ -13,6 +13,8 @@ defmodule NativeElixirPdfUtilities.Validators.TextValidator do
   alias NativeElixirPdfUtilities.Limits
   alias NativeElixirPdfUtilities.Pdf.Reader
   alias NativeElixirPdfUtilities.Tokenizer
+  alias NativeElixirPdfUtilities.Validators.PdfPageGeometryValidator
+  alias NativeElixirPdfUtilities.Validators.CollectionValidator
   alias NativeElixirPdfUtilities.Validators.PdfValidator
   alias NativeElixirPdfUtilities.Validators.TextResourceValidator
 
@@ -79,6 +81,7 @@ defmodule NativeElixirPdfUtilities.Validators.TextValidator do
   @typedoc "A validated public text-extraction request."
   @type request :: %{
           required(:pdf) => binary(),
+          optional(:password) => binary() | nil,
           required(:options) => %{
             optional(:layout) => boolean(),
             optional(:order) => atom(),
@@ -93,79 +96,49 @@ defmodule NativeElixirPdfUtilities.Validators.TextValidator do
           {:ok, request()} | {:error, {atom(), Diagnostics.diagnostic()}}
   def validate_request(pdf, opts, operation) do
     case {pdf, opts, operation} do
-      {pdf, opts, :extract} when is_binary(pdf) and is_list(opts) ->
-        case Keyword.keyword?(opts) do
-          true ->
-            unknown =
-              opts |> Keyword.keys() |> Enum.reject(&(&1 in [:layout, :password])) |> Enum.uniq()
+      {pdf, opts, operation} when is_binary(pdf) and operation in [:extract, :extract_spans] ->
+        defaults =
+          if operation == :extract,
+            do: %{layout: true},
+            else: %{order: :source, actual_text: false}
 
-            layout = Keyword.get(opts, :layout, true)
+        with {:ok, supplied} <-
+               CollectionValidator.options(opts, [:password | Map.keys(defaults)]) do
+          options = Map.merge(defaults, Map.delete(supplied, :password))
 
-            cond do
-              unknown != [] ->
-                error(
-                  :options,
-                  :invalid_options,
-                  "extract options contain unsupported keys: #{inspect(Enum.sort(unknown))}",
-                  operation: operation
-                )
+          cond do
+            operation == :extract and not is_boolean(options.layout) ->
+              error(:options, :invalid_options, "layout option must be a boolean",
+                operation: operation
+              )
 
-              not is_boolean(layout) ->
-                error(:options, :invalid_options, "layout option must be a boolean",
-                  operation: operation
-                )
+            operation == :extract_spans and options.order not in [:source, :visual] ->
+              error(:options, :invalid_options, "span order must be :source or :visual",
+                operation: operation
+              )
 
-              true ->
-                {:ok, put_password(%{pdf: pdf, options: %{layout: layout}}, opts)}
-            end
+            operation == :extract_spans and not is_boolean(options.actual_text) ->
+              error(:options, :invalid_options, "actual_text option must be a boolean",
+                operation: operation
+              )
 
-          false ->
-            error(:options, :invalid_options, "extract options must be a keyword list",
+            true ->
+              {:ok, Map.merge(%{pdf: pdf, options: options}, Map.take(supplied, [:password]))}
+          end
+        else
+          {:unknown, keys} ->
+            error(
+              :options,
+              :invalid_options,
+              "extract options contain unsupported keys: #{inspect(keys)}",
               operation: operation
             )
-        end
 
-      {pdf, opts, :extract_spans} when is_binary(pdf) and is_list(opts) ->
-        case Keyword.keyword?(opts) do
-          true ->
-            unknown =
-              opts
-              |> Keyword.keys()
-              |> Enum.reject(&(&1 in [:order, :actual_text, :password]))
-              |> Enum.uniq()
-
-            order = Keyword.get(opts, :order, :source)
-            actual_text = Keyword.get(opts, :actual_text, false)
-
-            cond do
-              unknown != [] ->
-                error(
-                  :options,
-                  :invalid_options,
-                  "extract span options contain an unknown option",
-                  operation: operation
-                )
-
-              order not in [:source, :visual] ->
-                error(:options, :invalid_options, "span order must be :source or :visual",
-                  operation: operation
-                )
-
-              not is_boolean(actual_text) ->
-                error(:options, :invalid_options, "actual_text option must be a boolean",
-                  operation: operation
-                )
-
-              true ->
-                {:ok,
-                 put_password(
-                   %{pdf: pdf, options: %{order: order, actual_text: actual_text}},
-                   opts
-                 )}
-            end
-
-          false ->
-            error(:options, :invalid_options, "extract span options must be a keyword list",
+          _ ->
+            error(
+              :options,
+              :invalid_options,
+              "extract options must be a keyword list with unique supported keys",
               operation: operation
             )
         end
@@ -415,12 +388,6 @@ defmodule NativeElixirPdfUtilities.Validators.TextValidator do
           | {:error, {atom(), Diagnostics.diagnostic()}}
   def instructions(content, page_number, preparation) do
     parse_instructions(content, page_number, preparation, nil)
-  end
-
-  defp put_password(request, opts) do
-    if Keyword.has_key?(opts, :password),
-      do: Map.put(request, :password, opts[:password]),
-      else: request
   end
 
   defp parse_instructions(content, page_number, preparation, resource_scope) do
@@ -950,8 +917,8 @@ defmodule NativeElixirPdfUtilities.Validators.TextValidator do
   end
 
   defp prepare_page(document, page, page_number, preparation_context) do
-    with {:ok, media_box} <- page_rectangle(document, page.media_box, page_number),
-         {:ok, rotation} <- page_rotation(document, page.rotate, page_number),
+    with {:ok, %{media_box: media_box, rotation: rotation}} <-
+           PdfPageGeometryValidator.frame(document, page, page_number),
          {:ok, content_refs} <-
            PdfValidator.content_references(document, page.dictionary,
              operation: :extract,
@@ -982,33 +949,6 @@ defmodule NativeElixirPdfUtilities.Validators.TextValidator do
          resources: page.resources,
          contents: contents
        }, preparation_context}
-    end
-  end
-
-  defp page_rectangle(document, value, page_number) do
-    case PdfValidator.number_array(document, value, 4) do
-      {:ok, [left, bottom, right, top] = media_box}
-      when right > left and top > bottom ->
-        {:ok, media_box}
-
-      _ ->
-        error(:page_tree, :invalid_pdf_input, "page MediaBox or Rotate value is malformed",
-          page: page_number
-        )
-    end
-  end
-
-  defp page_rotation(document, value, page_number) do
-    value = value || 0
-
-    case PdfValidator.resolve(document, value) do
-      {:ok, rotation} when is_integer(rotation) and rem(rotation, 90) == 0 ->
-        {:ok, Integer.mod(rotation, 360)}
-
-      _ ->
-        error(:page_tree, :invalid_pdf_input, "page MediaBox or Rotate value is malformed",
-          page: page_number
-        )
     end
   end
 

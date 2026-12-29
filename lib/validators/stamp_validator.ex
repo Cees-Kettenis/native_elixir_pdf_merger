@@ -6,8 +6,11 @@ defmodule NativeElixirPdfUtilities.Validators.StampValidator do
   alias NativeElixirPdfUtilities.Limits
   alias NativeElixirPdfUtilities.Pdf.Reader
   alias NativeElixirPdfUtilities.Pdf.ObjectMapping
+  alias NativeElixirPdfUtilities.Validators.CollectionValidator
   alias NativeElixirPdfUtilities.Validators.OptionalContentValidator
+  alias NativeElixirPdfUtilities.Validators.ProtectionValidator
   alias NativeElixirPdfUtilities.Validators.PdfColorValidator
+  alias NativeElixirPdfUtilities.Validators.PdfPageGeometryValidator
   alias NativeElixirPdfUtilities.Validators.PdfValidator
   alias NativeElixirPdfUtilities.Validators.TransformValidator
   alias NativeElixirPdfUtilities.Validators.IncrementalValidator
@@ -261,30 +264,39 @@ defmodule NativeElixirPdfUtilities.Validators.StampValidator do
          )
   end
 
+  @doc "Admits credential options before the source documents are read."
+  @spec passwords(term(), :text | :watermark | :page_numbers | :overlay) ::
+          {:ok, keyword(), binary() | nil, binary() | nil}
+          | {:error, Diagnostics.detailed_error()}
+  def passwords(options, kind) do
+    {keys, allowed} =
+      case kind do
+        :overlay -> {[:password, :overlay_password], @overlay_option_keys}
+        :page_numbers -> {[:password], @page_number_option_keys}
+        _ -> {[:password], @text_option_keys}
+      end
+
+    with {:ok, supplied} <- normalize_options(options, allowed ++ keys),
+         :ok <- ProtectionValidator.validate_password(supplied[:password]),
+         :ok <- ProtectionValidator.validate_password(supplied[:overlay_password]) do
+      {:ok, Keyword.drop(options, keys), supplied[:password], supplied[:overlay_password]}
+    end
+  end
+
   defp normalize_options(options, allowed_keys) do
-    case options do
-      options when is_list(options) ->
-        case Keyword.keyword?(options) do
-          true ->
-            keys = Keyword.keys(options)
+    case CollectionValidator.options(options, allowed_keys) do
+      {:ok, _} = result ->
+        result
 
-            cond do
-              length(keys) != length(Enum.uniq(keys)) ->
-                error(:options, :invalid_options, "stamp options must not repeat keys")
-
-              Enum.any?(keys, &(&1 not in allowed_keys)) ->
-                error(:options, :invalid_options, "stamp options contain an unsupported key")
-
-              true ->
-                {:ok, Map.new(options)}
-            end
-
-          false ->
-            error(:options, :invalid_options, "stamp options must be a keyword list")
-        end
+      {:unknown, _} ->
+        error(:options, :invalid_options, "stamp options contain an unsupported key")
 
       _ ->
-        error(:options, :invalid_options, "stamp options must be a keyword list")
+        error(
+          :options,
+          :invalid_options,
+          "stamp options must be a keyword list with unique supported keys"
+        )
     end
   end
 
@@ -468,121 +480,19 @@ defmodule NativeElixirPdfUtilities.Validators.StampValidator do
   @spec prepare_page(map(), map(), pos_integer()) ::
           {:ok, map()} | {:error, {atom(), Diagnostics.diagnostic()}}
   def prepare_page(document, page, page_number) do
-    crop_value = page.crop_box || page.media_box
+    case PdfPageGeometryValidator.normalized_page(document, page, page_number) do
+      {:error, {:invalid_pdf_input, diagnostic}} ->
+        Diagnostics.error(
+          :geometry,
+          :invalid_pdf_input,
+          "invalid stamping geometry: #{diagnostic.message}",
+          source: diagnostic.source,
+          operation: :stamp,
+          module: __MODULE__
+        )
 
-    with {:ok, [media_left, media_bottom, media_right, media_top]} <-
-           PdfValidator.number_array(document, page.media_box, 4),
-         true <- media_right > media_left and media_top > media_bottom,
-         {:ok, [crop_left, crop_bottom, crop_right, crop_top]} <-
-           PdfValidator.number_array(document, crop_value, 4),
-         true <- crop_right > crop_left and crop_top > crop_bottom,
-         [left, bottom, right, top] = crop_box <-
-           [
-             max(media_left, crop_left),
-             max(media_bottom, crop_bottom),
-             min(media_right, crop_right),
-             min(media_top, crop_top)
-           ],
-         true <- right > left and top > bottom,
-         {:ok, rotation} <- resolved_rotation(document, page.rotate),
-         {:ok, user_unit} <- resolved_user_unit(document, page.dictionary),
-         {:ok, resources} <- resolved_resources(document, page.resources),
-         {:ok, contents} <- PdfValidator.content_references(document, page.dictionary) do
-      {width, height} =
-        case rotation in [90, 270] do
-          true -> {(top - bottom) * user_unit, (right - left) * user_unit}
-          false -> {(right - left) * user_unit, (top - bottom) * user_unit}
-        end
-
-      normalization = normalization_matrix(crop_box, rotation, user_unit)
-
-      inverse = inverse_normalization_matrix(crop_box, rotation, user_unit)
-
-      with true <- width > 0 and height > 0,
-           :ok <-
-             PdfValidator.validate_geometry_numbers([width, height] ++ normalization ++ inverse) do
-        {:ok,
-         %{
-           page_number: page_number,
-           ref: page.ref,
-           dictionary: page.dictionary,
-           resources: resources,
-           contents: contents,
-           media_box: [media_left, media_bottom, media_right, media_top],
-           crop_box: crop_box,
-           rotation: rotation,
-           user_unit: user_unit,
-           width: width * 1.0,
-           height: height * 1.0,
-           normalization: normalization,
-           inverse_normalization: inverse
-         }}
-      else
-        false ->
-          page_error(page_number, "has unrepresentable stamping geometry")
-
-        {:error, {reason, diagnostic}} ->
-          page_error(page_number, "has invalid stamping geometry: #{diagnostic.message}", reason)
-      end
-    else
-      false ->
-        page_error(page_number, "has an invalid effective page box")
-
-      {:error, {:resource_limit_exceeded, diagnostic}} ->
-        {:error,
-         {:resource_limit_exceeded,
-          Diagnostics.with_context(diagnostic, source: "page #{page_number}")}}
-
-      _error ->
-        page_error(page_number, "has malformed stamping geometry or resources")
-    end
-  rescue
-    ArithmeticError -> page_error(page_number, "has unrepresentable stamping geometry")
-  end
-
-  defp resolved_rotation(document, value) do
-    with {:ok, rotation} <- PdfValidator.resolve(document, value || 0) do
-      if is_integer(rotation) and rem(rotation, 90) == 0 do
-        {:ok, Integer.mod(rotation, 360)}
-      else
-        :error
-      end
-    end
-  end
-
-  defp resolved_user_unit(document, dictionary) do
-    with {:ok, raw_unit} <- PdfValidator.optional_entry(document, dictionary, "UserUnit", 1),
-         {:ok, unit} <- PdfValidator.float_number(raw_unit) do
-      if unit > 0, do: {:ok, unit}, else: :error
-    end
-  end
-
-  defp resolved_resources(document, value) do
-    with {:ok, resolved} <- PdfValidator.resolve(document, value) do
-      case resolved do
-        nil ->
-          {:ok, %{}}
-
-        resources when is_map(resources) ->
-          with {:ok, resources} <- materialize_resource_category(document, resources, "XObject") do
-            materialize_resource_category(document, resources, "ExtGState")
-          end
-
-        _ ->
-          :error
-      end
-    end
-  end
-
-  defp materialize_resource_category(document, resources, category) do
-    case Map.get(resources, category) do
-      nil ->
-        {:ok, resources}
-
-      value ->
-        with {:ok, dictionary} <- PdfValidator.dictionary(document, value) do
-          {:ok, Map.put(resources, category, dictionary)}
-        end
+      result ->
+        result
     end
   end
 
@@ -1134,41 +1044,11 @@ defmodule NativeElixirPdfUtilities.Validators.StampValidator do
     IncrementalValidator.validate_object_capacity(context, generated)
   end
 
-  defp normalization_matrix([left, bottom, right, top], rotation, user_unit) do
-    case rotation do
-      0 -> [user_unit, 0.0, 0.0, user_unit, -left * user_unit, -bottom * user_unit]
-      90 -> [0.0, -user_unit, user_unit, 0.0, -bottom * user_unit, right * user_unit]
-      180 -> [-user_unit, 0.0, 0.0, -user_unit, right * user_unit, top * user_unit]
-      270 -> [0.0, user_unit, -user_unit, 0.0, top * user_unit, -left * user_unit]
-    end
-  end
-
-  # Invert this scaled right-angle transform directly. Squaring UserUnit in a
-  # determinant can overflow or underflow while its reciprocal is representable.
-  defp inverse_normalization_matrix([left, bottom, right, top], rotation, user_unit) do
-    inverse = 1 / user_unit
-
-    case rotation do
-      0 -> [inverse, 0.0, 0.0, inverse, left, bottom]
-      90 -> [0.0, inverse, -inverse, 0.0, right, bottom]
-      180 -> [-inverse, 0.0, 0.0, -inverse, right, top]
-      270 -> [0.0, -inverse, inverse, 0.0, left, top]
-    end
-  end
-
   defp page_numbers(count) do
     case count do
       0 -> []
       count -> Enum.to_list(1..count)
     end
-  end
-
-  defp page_error(page_number, message, reason \\ :invalid_pdf_input) do
-    Diagnostics.error(:geometry, reason, "page #{page_number} #{message}",
-      source: "page #{page_number}",
-      operation: :stamp,
-      module: __MODULE__
-    )
   end
 
   defp error(stage, reason, message) do

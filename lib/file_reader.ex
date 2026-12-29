@@ -6,6 +6,18 @@ defmodule NativeElixirPdfUtilities.FileReader do
 
   @chunk_bytes 16_384
 
+  @doc "Reads a document under its remaining input allowance and translates filesystem failures."
+  @spec read_input(Path.t()) :: {:ok, binary()} | {:error, Diagnostics.detailed_error()}
+  def read_input(path) do
+    case read(path, :remaining_input) do
+      {:error, reason} when is_atom(reason) ->
+        Diagnostics.error(:file, reason, "file read failed: #{reason}", source: path)
+
+      result ->
+        result
+    end
+  end
+
   @doc """
   Reads an authorized regular file under an explicit or remaining input-byte limit.
   A caller supplying previously admitted font bytes permits a work-budgeted

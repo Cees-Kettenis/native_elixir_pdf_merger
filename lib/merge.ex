@@ -8,7 +8,7 @@ defmodule NativeElixirPdfUtilities.Merge do
   preserves stream bytes.
   """
 
-  alias NativeElixirPdfUtilities.Diagnostics
+  alias NativeElixirPdfUtilities.{Diagnostics, Operation}
   alias NativeElixirPdfUtilities.Pdf.AssemblyWriter
   alias NativeElixirPdfUtilities.Pdf.{ProtectionWriter, Reader}
   alias NativeElixirPdfUtilities.Validators.{ModificationValidator, ProtectionValidator}
@@ -47,7 +47,7 @@ defmodule NativeElixirPdfUtilities.Merge do
   @spec merge([input()], keyword()) ::
           {:ok, pdf_bin()} | {:error, {error_reason(), Diagnostics.diagnostic()}}
   def merge(inputs, options \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :merge, fn ->
+    Operation.run_with_context(__MODULE__, :merge, fn ->
       with {:ok, target} <- AssemblyValidator.target(options, [:pdf_version, :encryption]),
            {:ok, encryption} <- ProtectionValidator.output_options(options[:encryption]),
            {:ok, inputs} <- MergeValidator.validate_inputs(inputs),
@@ -56,13 +56,6 @@ defmodule NativeElixirPdfUtilities.Merge do
            {:ok, output} <- AssemblyWriter.write(remapped, metadata),
            {:ok, output} <- ProtectionWriter.write(output, if(encryption, do: {:new, encryption})) do
         {:ok, output}
-      else
-        {:error, {reason, diagnostic}} ->
-          {:error,
-           {reason,
-            diagnostic
-            |> Map.put(:operation, :merge)
-            |> Map.put(:module, __MODULE__)}}
       end
     end)
   end

@@ -7,6 +7,7 @@ defmodule NativeElixirPdfUtilities.Validators.AssemblyAttachmentValidator do
   alias NativeElixirPdfUtilities.Validators.{
     AttachmentKeyValidator,
     EmbeddedTargetValidator,
+    MergeValidator,
     PdfValidator,
     PdfVersionValidator
   }
@@ -79,9 +80,7 @@ defmodule NativeElixirPdfUtilities.Validators.AssemblyAttachmentValidator do
       |> Enum.uniq()
       |> Enum.sort()
       |> Enum.reduce({%{}, used}, fn name, {changes, used} ->
-        extension = Path.extname(name)
-        stem = binary_part(name, 0, byte_size(name) - byte_size(extension))
-        chosen = available_name("#{stem}_#{index}", extension, used, 1)
+        chosen = MergeValidator.available_name(name, index, used, :attachment)
         {Map.put(changes, name, chosen), MapSet.put(used, chosen)}
       end)
 
@@ -226,15 +225,6 @@ defmodule NativeElixirPdfUtilities.Validators.AssemblyAttachmentValidator do
 
   defp unsupported(message),
     do: Diagnostics.error(:document_structure, :unsupported_pdf_feature, message)
-
-  defp available_name(base, extension, used, attempt) do
-    PdfValidator.charge_reader_budget(:max_work, byte_size(base) + byte_size(extension) + 1)
-    name = if attempt == 1, do: base <> extension, else: "#{base}_#{attempt}#{extension}"
-
-    if MapSet.member?(used, name),
-      do: available_name(base, extension, used, attempt + 1),
-      else: name
-  end
 
   # Name-tree keys are byte strings. Keep the author's encoding even when the
   # new name would also be representable in ASCII; readers use these keys to

@@ -12,7 +12,7 @@ defmodule NativeElixirPdfUtilities.Split do
   receives a new catalog, page tree, cross-reference table, and trailer.
   """
 
-  alias NativeElixirPdfUtilities.Diagnostics
+  alias NativeElixirPdfUtilities.{Diagnostics, Operation}
   alias NativeElixirPdfUtilities.Pdf.AssemblyWriter
   alias NativeElixirPdfUtilities.Pdf.{ProtectionWriter, Reader}
   alias NativeElixirPdfUtilities.Validators.{ModificationValidator, ProtectionValidator}
@@ -41,7 +41,7 @@ defmodule NativeElixirPdfUtilities.Split do
   @spec by_page(binary(), keyword()) ::
           {:ok, [binary()]} | {:error, {error_reason(), Diagnostics.diagnostic()}}
   def by_page(pdf, options \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :split_by_page, fn ->
+    Operation.run_with_context(__MODULE__, :split_by_page, fn ->
       with {:ok, options, password, encryption} <- ProtectionValidator.rebuild_options(options),
            {:ok, context} <- Reader.read_for_import(pdf, :new, password),
            {:ok, context} <- ModificationValidator.prepare_copy(context),
@@ -49,8 +49,6 @@ defmodule NativeElixirPdfUtilities.Split do
            {:ok, inputs} <- SplitValidator.prepare_each_page(context, options),
            {:ok, outputs} <- write_outputs(inputs, protection) do
         {:ok, outputs}
-      else
-        {:error, error} -> owned_error(error, :split_by_page)
       end
     end)
   end
@@ -67,7 +65,7 @@ defmodule NativeElixirPdfUtilities.Split do
   @spec by_ranges(binary(), [Range.t()], keyword()) ::
           {:ok, [binary()]} | {:error, {error_reason(), Diagnostics.diagnostic()}}
   def by_ranges(pdf, ranges, options \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :split_by_ranges, fn ->
+    Operation.run_with_context(__MODULE__, :split_by_ranges, fn ->
       with {:ok, options, password, encryption} <- ProtectionValidator.rebuild_options(options),
            {:ok, context} <- Reader.read_for_import(pdf, :new, password),
            {:ok, context} <- ModificationValidator.prepare_copy(context),
@@ -75,8 +73,6 @@ defmodule NativeElixirPdfUtilities.Split do
            {:ok, inputs} <- SplitValidator.prepare_ranges(context, ranges, options),
            {:ok, outputs} <- write_outputs(inputs, protection) do
         {:ok, outputs}
-      else
-        {:error, error} -> owned_error(error, :split_by_ranges)
       end
     end)
   end
@@ -94,7 +90,7 @@ defmodule NativeElixirPdfUtilities.Split do
   @spec after_page(binary(), pos_integer(), keyword()) ::
           {:ok, {binary(), binary()}} | {:error, {error_reason(), Diagnostics.diagnostic()}}
   def after_page(pdf, page_number, options \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :split_after_page, fn ->
+    Operation.run_with_context(__MODULE__, :split_after_page, fn ->
       with {:ok, options, password, encryption} <- ProtectionValidator.rebuild_options(options),
            {:ok, context} <- Reader.read_for_import(pdf, :new, password),
            {:ok, context} <- ModificationValidator.prepare_copy(context),
@@ -102,8 +98,6 @@ defmodule NativeElixirPdfUtilities.Split do
            {:ok, inputs} <- SplitValidator.prepare_after_page(context, page_number, options),
            {:ok, [before_pdf, after_pdf]} <- write_outputs(inputs, protection) do
         {:ok, {before_pdf, after_pdf}}
-      else
-        {:error, error} -> owned_error(error, :split_after_page)
       end
     end)
   end
@@ -130,13 +124,5 @@ defmodule NativeElixirPdfUtilities.Split do
       {:ok, outputs, _bytes} -> {:ok, Enum.reverse(outputs)}
       {:error, _error} = limit_error -> limit_error
     end
-  end
-
-  defp owned_error({reason, diagnostic}, operation) do
-    {:error,
-     {reason,
-      diagnostic
-      |> Map.put(:operation, operation)
-      |> Map.put(:module, __MODULE__)}}
   end
 end

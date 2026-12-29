@@ -27,8 +27,7 @@ defmodule NativeElixirPdfUtilities.Text do
   evaluated.
   """
 
-  alias NativeElixirPdfUtilities.Diagnostics
-  alias NativeElixirPdfUtilities.Limits
+  alias NativeElixirPdfUtilities.{Diagnostics, FileReader, Operation}
   alias NativeElixirPdfUtilities.Pdf.Reader
   alias NativeElixirPdfUtilities.Validators.TextValidator
 
@@ -162,7 +161,7 @@ defmodule NativeElixirPdfUtilities.Text do
   @spec extract(binary(), [extract_option()]) ::
           {:ok, String.t()} | {:error, {error_reason(), Diagnostics.diagnostic()}}
   def extract(pdf_binary, opts \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :extract, fn ->
+    Operation.run_with_context(__MODULE__, :extract, fn ->
       with {:ok, request} <- TextValidator.validate_request(pdf_binary, opts, :extract),
            {:ok, pdf_context} <- Reader.read_context(request.pdf, Map.get(request, :password)),
            :ok <- ProtectionValidator.require_permission(pdf_context, :extract),
@@ -177,13 +176,15 @@ defmodule NativeElixirPdfUtilities.Text do
 
         case visible_pages do
           [] ->
-            error(:text_extraction, :no_extractable_text, "PDF contains no extractable text")
+            Diagnostics.error(
+              :text_extraction,
+              :no_extractable_text,
+              "PDF contains no extractable text"
+            )
 
           pages ->
             project_pages(pages, request.options.layout)
         end
-      else
-        {:error, _} = extraction_error -> text_error(extraction_error, :extract)
       end
     end)
   end
@@ -212,14 +213,12 @@ defmodule NativeElixirPdfUtilities.Text do
   @spec extract_spans(binary(), [span_option()]) ::
           {:ok, text_document()} | {:error, {error_reason(), Diagnostics.diagnostic()}}
   def extract_spans(pdf_binary, opts \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :extract_spans, fn ->
+    Operation.run_with_context(__MODULE__, :extract_spans, fn ->
       with {:ok, request} <- TextValidator.validate_request(pdf_binary, opts, :extract_spans),
            {:ok, pdf_context} <- Reader.read_context(request.pdf, Map.get(request, :password)),
            :ok <- ProtectionValidator.require_permission(pdf_context, :extract),
            {:ok, spans} <- extract_context_spans(pdf_context, request.options) do
         {:ok, spans}
-      else
-        {:error, _} = extraction_error -> text_error(extraction_error, :extract_spans)
       end
     end)
   end
@@ -263,9 +262,7 @@ defmodule NativeElixirPdfUtilities.Text do
   @spec extract_file(String.t(), [extract_option()]) ::
           {:ok, String.t()} | {:error, {error_reason(), Diagnostics.diagnostic()}}
   def extract_file(path, opts \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :extract_file, fn ->
-      extract_file_with(path, opts, :extract_file, &extract/2)
-    end)
+    extract_file_with(path, opts, :extract_file, &extract/2)
   end
 
   @doc """
@@ -277,41 +274,17 @@ defmodule NativeElixirPdfUtilities.Text do
   @spec extract_file_spans(String.t(), [span_option()]) ::
           {:ok, text_document()} | {:error, {error_reason(), Diagnostics.diagnostic()}}
   def extract_file_spans(path, opts \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :extract_file_spans, fn ->
-      extract_file_with(path, opts, :extract_file_spans, &extract_spans/2)
-    end)
+    extract_file_with(path, opts, :extract_file_spans, &extract_spans/2)
   end
 
   defp extract_file_with(path, opts, operation, extractor) do
-    case TextValidator.validate_path(path, operation) do
-      {:ok, path} ->
-        case NativeElixirPdfUtilities.FileReader.read(path, Limits.get(:max_input_bytes)) do
-          {:ok, pdf_binary} ->
-            case extractor.(pdf_binary, opts) do
-              {:ok, result} ->
-                {:ok, result}
-
-              {:error, {reason, diagnostic}} ->
-                {:error,
-                 {reason, diagnostic |> Map.put(:source, path) |> Map.put(:operation, operation)}}
-            end
-
-          {:error, {reason, diagnostic}} ->
-            {:error,
-             {reason,
-              Diagnostics.with_context(diagnostic,
-                operation: operation,
-                module: __MODULE__,
-                source: path
-              )}}
-
-          {:error, reason} ->
-            error(:file, reason, "file read failed: #{reason}", operation: :read, source: path)
-        end
-
-      {:error, _} = path_error ->
-        text_error(path_error, operation)
-    end
+    Operation.run_with_context(__MODULE__, operation, fn ->
+      with {:ok, path} <- TextValidator.validate_path(path, operation),
+           {:ok, pdf} <- FileReader.read_input(path) do
+        extractor.(pdf, opts)
+      end
+    end)
+    |> Diagnostics.with_source(path, :replace)
   end
 
   defp extract_pages(text_context, options) do
@@ -775,7 +748,7 @@ defmodule NativeElixirPdfUtilities.Text do
         page = if layout?, do: render_layout_page(parts), else: parts
         {:cont, {:ok, [page | rendered], total, whitespace}}
       else
-        error -> {:halt, text_error(error, :extract)}
+        error -> {:halt, error}
       end
     end)
     |> case do
@@ -1010,25 +983,6 @@ defmodule NativeElixirPdfUtilities.Text do
   end
 
   defp identity, do: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
-
-  defp text_error({:error, {reason, diagnostic}}, operation) do
-    {:error,
-     {reason, diagnostic |> Map.put(:operation, operation) |> Map.put(:module, __MODULE__)}}
-  end
-
-  defp error(stage, reason, message, details \\ []) do
-    {pdf_details, diagnostic_options} = Keyword.split(details, [:page])
-
-    {:error, {reason, diagnostic}} =
-      Diagnostics.error(
-        stage,
-        reason,
-        message,
-        Keyword.merge([operation: :extract, module: __MODULE__], diagnostic_options)
-      )
-
-    {:error, {reason, with_debug_details(diagnostic, pdf_details)}}
-  end
 
   defp with_debug_details(diagnostic, details) do
     message =

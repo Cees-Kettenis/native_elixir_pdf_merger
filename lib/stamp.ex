@@ -14,7 +14,7 @@ defmodule NativeElixirPdfUtilities.Stamp do
   interactive forms from the overlay PDF are not copied.
   """
 
-  alias NativeElixirPdfUtilities.Diagnostics
+  alias NativeElixirPdfUtilities.{Diagnostics, Operation}
   alias NativeElixirPdfUtilities.HtmlToPdf.PdfWriter
   alias NativeElixirPdfUtilities.Pdf.Reader
   alias NativeElixirPdfUtilities.Pdf.StampWriter
@@ -79,8 +79,8 @@ defmodule NativeElixirPdfUtilities.Stamp do
   @spec text(binary(), String.t(), [text_option()]) ::
           {:ok, binary()} | {:error, {error_reason(), Diagnostics.diagnostic()}}
   def text(pdf, text, options \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :stamp_text, fn ->
-      generated_text_stamp(pdf, text, options, :text, :stamp_text)
+    Operation.run_with_context(__MODULE__, :stamp_text, fn ->
+      generated_text_stamp(pdf, text, options, :text)
     end)
   end
 
@@ -93,8 +93,8 @@ defmodule NativeElixirPdfUtilities.Stamp do
   @spec watermark(binary(), String.t(), [text_option()]) ::
           {:ok, binary()} | {:error, {error_reason(), Diagnostics.diagnostic()}}
   def watermark(pdf, text, options \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :watermark, fn ->
-      generated_text_stamp(pdf, text, options, :watermark, :watermark)
+    Operation.run_with_context(__MODULE__, :watermark, fn ->
+      generated_text_stamp(pdf, text, options, :watermark)
     end)
   end
 
@@ -109,9 +109,10 @@ defmodule NativeElixirPdfUtilities.Stamp do
   @spec overlay(binary(), binary(), [overlay_option()]) ::
           {:ok, binary()} | {:error, {error_reason(), Diagnostics.diagnostic()}}
   def overlay(pdf, overlay_pdf, options \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :overlay_pdf, fn ->
+    Operation.run_with_context(__MODULE__, :overlay_pdf, fn ->
       with :ok <- StampValidator.admit_overlay_inputs(pdf, overlay_pdf),
-           {:ok, options, password, overlay_password} <- stamp_passwords(options, true),
+           {:ok, options, password, overlay_password} <-
+             StampValidator.passwords(options, :overlay),
            {:ok, target_context} <- Reader.read_admitted(pdf, password),
            {:ok, overlay_context} <-
              Reader.read_for_import(overlay_pdf, :admitted, overlay_password),
@@ -119,8 +120,6 @@ defmodule NativeElixirPdfUtilities.Stamp do
            {:ok, plan} <- StampValidator.prepare_overlay(target_context, overlay_context, options),
            {:ok, stamped} <- StampWriter.write(plan) do
         {:ok, stamped}
-      else
-        {:error, error} -> owned_error(error, :overlay_pdf)
       end
     end)
   end
@@ -138,41 +137,23 @@ defmodule NativeElixirPdfUtilities.Stamp do
         ]) ::
           {:ok, binary()} | {:error, {error_reason(), Diagnostics.diagnostic()}}
   def page_numbers(pdf, options \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :page_numbers, fn ->
-      with {:ok, options, password, _} <- stamp_passwords(options, false),
+    Operation.run_with_context(__MODULE__, :page_numbers, fn ->
+      with {:ok, options, password, _} <- StampValidator.passwords(options, :page_numbers),
            {:ok, target_context} <- Reader.read_context(pdf, password),
            {:ok, text_plan} <- StampValidator.prepare_page_numbers(target_context, options),
            {:ok, stamped} <- render_generated_stamp(target_context, text_plan) do
         {:ok, stamped}
-      else
-        {:error, error} -> owned_error(error, :page_numbers)
       end
     end)
   end
 
-  defp generated_text_stamp(pdf, text, options, kind, operation) do
+  defp generated_text_stamp(pdf, text, options, kind) do
     with :ok <- StampValidator.admit_text_inputs(pdf, text),
-         {:ok, options, password, _} <- stamp_passwords(options, false),
+         {:ok, options, password, _} <- StampValidator.passwords(options, kind),
          {:ok, target_context} <- Reader.read_admitted(pdf, password),
          {:ok, text_plan} <- StampValidator.prepare_text(target_context, text, options, kind),
          {:ok, stamped} <- render_generated_stamp(target_context, text_plan) do
       {:ok, stamped}
-    else
-      {:error, error} -> owned_error(error, operation)
-    end
-  end
-
-  defp stamp_passwords(options, overlay?) do
-    if Keyword.keyword?(options) do
-      keys = if overlay?, do: [:password, :overlay_password], else: [:password]
-      {passwords, options} = Keyword.split(options, keys)
-
-      with :ok <- ProtectionValidator.validate_password(passwords[:password]),
-           :ok <- ProtectionValidator.validate_password(passwords[:overlay_password]) do
-        {:ok, options, passwords[:password], passwords[:overlay_password]}
-      end
-    else
-      {:ok, options, nil, nil}
     end
   end
 
@@ -185,13 +166,5 @@ defmodule NativeElixirPdfUtilities.Stamp do
            StampValidator.prepare_generated_overlay(target_context, appearance_context, text_plan) do
       StampWriter.write(plan)
     end
-  end
-
-  defp owned_error({reason, diagnostic}, operation) do
-    {:error,
-     {reason,
-      diagnostic
-      |> Map.put(:operation, operation)
-      |> Map.put(:module, __MODULE__)}}
   end
 end

@@ -19,7 +19,7 @@ defmodule NativeElixirPdfUtilities.Transform do
   targeting retained pages are remapped, while removed-page leaves are omitted.
   """
 
-  alias NativeElixirPdfUtilities.Diagnostics
+  alias NativeElixirPdfUtilities.{Diagnostics, Operation}
   alias NativeElixirPdfUtilities.Pdf.AssemblyWriter
   alias NativeElixirPdfUtilities.Pdf.{ProtectionWriter, Reader}
   alias NativeElixirPdfUtilities.Validators.{ModificationValidator, ProtectionValidator}
@@ -49,7 +49,7 @@ defmodule NativeElixirPdfUtilities.Transform do
   @spec pick_pages(binary(), [page_selector()], keyword()) ::
           {:ok, binary()} | {:error, {error_reason(), Diagnostics.diagnostic()}}
   def pick_pages(pdf, selection, options \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :pick_pages, fn ->
+    Operation.run_with_context(__MODULE__, :pick_pages, fn ->
       with {:ok, options, password, encryption} <- ProtectionValidator.rebuild_options(options),
            {:ok, context} <- Reader.read_for_import(pdf, :new, password),
            {:ok, context} <- ModificationValidator.prepare_copy(context),
@@ -59,8 +59,6 @@ defmodule NativeElixirPdfUtilities.Transform do
            {:ok, output} <- AssemblyWriter.write(inputs, version),
            {:ok, output} <- ProtectionWriter.write(output, protection) do
         {:ok, output}
-      else
-        {:error, error} -> owned_error(error, :pick_pages)
       end
     end)
   end
@@ -78,7 +76,7 @@ defmodule NativeElixirPdfUtilities.Transform do
   @spec delete_pages(binary(), [page_selector()], keyword()) ::
           {:ok, binary()} | {:error, {error_reason(), Diagnostics.diagnostic()}}
   def delete_pages(pdf, selection, options \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :delete_pages, fn ->
+    Operation.run_with_context(__MODULE__, :delete_pages, fn ->
       with {:ok, options, password, encryption} <- ProtectionValidator.rebuild_options(options),
            {:ok, context} <- Reader.read_for_import(pdf, :new, password),
            :ok <- ModificationValidator.validate(context, :assemble),
@@ -88,8 +86,6 @@ defmodule NativeElixirPdfUtilities.Transform do
            {:ok, output} <- AssemblyWriter.write(inputs, version),
            {:ok, output} <- ProtectionWriter.write(output, protection) do
         {:ok, output}
-      else
-        {:error, error} -> owned_error(error, :delete_pages)
       end
     end)
   end
@@ -105,7 +101,7 @@ defmodule NativeElixirPdfUtilities.Transform do
   @spec rotate_pages(binary(), integer(), keyword()) ::
           {:ok, binary()} | {:error, {error_reason(), Diagnostics.diagnostic()}}
   def rotate_pages(pdf, degrees, options \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :rotate_pages, fn ->
+    Operation.run_with_context(__MODULE__, :rotate_pages, fn ->
       with {:ok, options, password, encryption} <- ProtectionValidator.rebuild_options(options),
            {:ok, context} <- Reader.read_for_import(pdf, :new, password),
            :ok <- ModificationValidator.validate(context, :assemble),
@@ -115,17 +111,7 @@ defmodule NativeElixirPdfUtilities.Transform do
            {:ok, output} <- AssemblyWriter.write(inputs, version),
            {:ok, output} <- ProtectionWriter.write(output, protection) do
         {:ok, output}
-      else
-        {:error, error} -> owned_error(error, :rotate_pages)
       end
     end)
-  end
-
-  defp owned_error({reason, diagnostic}, operation) do
-    {:error,
-     {reason,
-      diagnostic
-      |> Map.put(:operation, operation)
-      |> Map.put(:module, __MODULE__)}}
   end
 end

@@ -7,6 +7,7 @@ defmodule NativeElixirPdfUtilities.Validators.ProtectionValidator do
   alias NativeElixirPdfUtilities.Pdf.StandardSecurity
 
   alias NativeElixirPdfUtilities.Validators.{
+    CollectionValidator,
     IncrementalValidator,
     PdfValidator,
     PdfVersionValidator,
@@ -16,6 +17,7 @@ defmodule NativeElixirPdfUtilities.Validators.ProtectionValidator do
   @name_keys %{print: 3, modify: 4, extract: 5, annotate: 6, fill_forms: 9, assemble: 11}
   @all_permissions -4
   @mac_optional 1 <<< 12
+  @output_keys [:user_password, :owner_password, :encrypt_metadata, :permissions]
 
   @doc false
   @spec validate_integrity_write(map()) :: :ok | {:error, Diagnostics.detailed_error()}
@@ -34,12 +36,15 @@ defmodule NativeElixirPdfUtilities.Validators.ProtectionValidator do
   end
 
   @doc false
-  @spec input_options(term()) :: {:ok, keyword()} | {:error, Diagnostics.detailed_error()}
-  def input_options(options) do
-    if Keyword.keyword?(options) and Keyword.keys(options) in [[], [:password]] do
+  @spec input_options(term(), [atom()]) ::
+          {:ok, keyword()} | {:error, Diagnostics.detailed_error()}
+  def input_options(options, additional_keys \\ []) do
+    allowed = [:password | additional_keys]
+
+    if match?({:ok, _}, CollectionValidator.options(options, allowed)) do
       with :ok <- validate_password(options[:password]), do: {:ok, options}
     else
-      Diagnostics.error(:options, :invalid_options, "expected an optional password")
+      Diagnostics.error(:options, :invalid_options, "expected unique options #{inspect(allowed)}")
     end
   end
 
@@ -447,9 +452,10 @@ defmodule NativeElixirPdfUtilities.Validators.ProtectionValidator do
         {:ok, nil}
 
       value when is_list(value) ->
-        if Keyword.keyword?(value) and Enum.uniq(Keyword.keys(value)) == Keyword.keys(value),
-          do: output_options(Map.new(value)),
-          else: invalid_output()
+        case CollectionValidator.options(value, @output_keys) do
+          {:ok, options} -> output_options(options)
+          _ -> invalid_output()
+        end
 
       options when is_map(options) ->
         user = Map.get(options, :user_password, "")
@@ -458,8 +464,8 @@ defmodule NativeElixirPdfUtilities.Validators.ProtectionValidator do
         permissions = Map.get(options, :permissions)
 
         with true <-
-               Map.keys(options) --
-                 [:user_password, :owner_password, :encrypt_metadata, :permissions] == [],
+               map_size(options) <= length(@output_keys) and
+                 Map.keys(options) -- @output_keys == [],
              true <- is_binary(user) and is_binary(owner) and owner != "" and is_boolean(metadata),
              :ok <- validate_password(user),
              :ok <- validate_password(owner),
@@ -555,22 +561,9 @@ defmodule NativeElixirPdfUtilities.Validators.ProtectionValidator do
   @spec rebuild_options(term()) ::
           {:ok, keyword(), binary() | nil, map() | nil} | {:error, Diagnostics.detailed_error()}
   def rebuild_options(opts) do
-    if Keyword.keyword?(opts) do
-      {protection, options} = Keyword.split(opts, [:password, :encryption])
-
-      with true <- length(protection) == length(Enum.uniq(Keyword.keys(protection))),
-           :ok <- validate_password(protection[:password]),
-           {:ok, encryption} <- output_options(protection[:encryption]) do
-        {:ok, options, protection[:password], encryption}
-      else
-        false ->
-          Diagnostics.error(:options, :invalid_options, "repeated password or encryption option")
-
-        error ->
-          error
-      end
-    else
-      Diagnostics.error(:options, :invalid_options, "PDF options must be a keyword list")
+    with {:ok, supplied} <- input_options(opts, [:encryption, :pdf_version, :pages]),
+         {:ok, encryption} <- output_options(supplied[:encryption]) do
+      {:ok, Keyword.drop(supplied, [:password, :encryption]), supplied[:password], encryption}
     end
   end
 

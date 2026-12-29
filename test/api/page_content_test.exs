@@ -247,6 +247,7 @@ defmodule NativeElixirPdfUtilities.PageContentTest do
 
     for intent <- [
           :invalid,
+          [description: "First", description: "Second"] ++ Map.to_list(valid),
           %{valid | subtype: "Vendor"} |> Map.put(:description, "Test"),
           %{valid | output_condition_identifier: ""},
           valid,

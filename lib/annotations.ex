@@ -27,21 +27,10 @@ defmodule NativeElixirPdfUtilities.Annotations do
   """
   @spec list(binary(), keyword()) :: result([map()])
   def list(pdf, opts \\ []) do
-    run(:list, fn ->
-      with true <- Keyword.keyword?(opts),
-           {:ok, input} <- ProtectionValidator.input_options(Keyword.take(opts, [:password])),
+    Operation.run_with_context(__MODULE__, :list, fn ->
+      with {:ok, input} <- ProtectionValidator.input_options(opts, [:page]),
            {:ok, context} <- Reader.read_context(pdf, input[:password]) do
         AnnotationEditValidator.list(context, Keyword.delete(opts, :password))
-      else
-        false ->
-          Diagnostics.error(
-            :options,
-            :invalid_options,
-            "annotation options must be a keyword list"
-          )
-
-        error ->
-          error
       end
     end)
   end
@@ -80,23 +69,11 @@ defmodule NativeElixirPdfUtilities.Annotations do
   end
 
   defp edit(pdf, operation, opts, prepare) do
-    run(operation, fn ->
+    Operation.run_with_context(__MODULE__, operation, fn ->
       with {:ok, target} <- IncrementalValidator.target(opts),
            {:ok, context} <- Reader.read_context(pdf, opts[:password]),
            {:ok, objects} <- prepare.(context) do
         IncrementalWriter.write(Map.put(context, :protection_edit, :annotate), objects, target)
-      end
-    end)
-  end
-
-  defp run(operation, callback) do
-    Operation.run(__MODULE__, operation, fn ->
-      case callback.() do
-        {:error, {reason, diagnostic}} ->
-          {:error, {reason, Map.merge(diagnostic, %{module: __MODULE__, operation: operation})}}
-
-        result ->
-          result
       end
     end)
   end

@@ -6,6 +6,20 @@ defmodule NativeElixirPdfUtilities.Operation do
 
   @scope_key {__MODULE__, :request}
 
+  @doc "Attributes a failure to the public operation while retaining its stage and source details."
+  @spec run_with_context(module(), atom(), (-> result)) ::
+          result | {:error, Diagnostics.detailed_error()}
+        when result: term()
+  def run_with_context(module, operation, fun) do
+    case run(module, operation, fun) do
+      {:error, {reason, diagnostic}} ->
+        {:error, {reason, Map.merge(diagnostic, %{module: module, operation: operation})}}
+
+      result ->
+        result
+    end
+  end
+
   @doc "Runs a public document operation in a disposable, bounded BEAM worker."
   @spec run(module(), atom(), (-> result)) ::
           result | {:error, {atom(), Diagnostics.diagnostic()}}
