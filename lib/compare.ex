@@ -21,6 +21,7 @@ defmodule NativeElixirPdfUtilities.Compare do
 
   alias NativeElixirPdfUtilities.Validators.{
     CompareValidator,
+    ComparisonLayerValidator,
     PdfValidator,
     ProtectionValidator,
     TextValidator
@@ -73,6 +74,10 @@ defmodule NativeElixirPdfUtilities.Compare do
   compares drawing instructions and skips non-painting text. These comparisons
   do not rasterize pages. Set `ignore_metadata: false` to include metadata.
   The default position tolerance is 0.5 points.
+
+  Layer visibility uses each document’s saved defaults. A warning with
+  reason `:optional_content` identifies a page that needs manual review,
+  for example when visibility depends on viewer settings.
 
   Pass `include_pdf: true` to include the review PDF under `:pdf`. The page
   selection and summary rules in `visual/3` also apply to embedded reviews.
@@ -172,6 +177,9 @@ defmodule NativeElixirPdfUtilities.Compare do
 
       {:ok, report(options.mode, pairs, [], [])}
     else
+      left = Map.put(left, :comparison_layers, ComparisonLayerValidator.prepare(left))
+      right = Map.put(right, :comparison_layers, ComparisonLayerValidator.prepare(right))
+
       with {:ok, originals} <- extract(left, :original, options),
            {:ok, revisions} <- extract(right, :revised, options),
            pairs = Pages.match(originals, revisions, options),
@@ -191,7 +199,12 @@ defmodule NativeElixirPdfUtilities.Compare do
     geometry = for number <- 1..length(context.pages)//1, do: context.comparison_sizes[number]
 
     with {:ok, prepared} <- TextValidator.prepare(context),
-         {:ok, artwork} <- Artwork.extract(prepared, geometry, options),
+         {:ok, artwork} <-
+           Artwork.extract(
+             prepared,
+             geometry,
+             Map.put(options, :layers, context.comparison_layers)
+           ),
          pages = Enum.zip_with(geometry, artwork, &Map.merge/2),
          {:ok, tokens} <- Tokens.extract(prepared, pages, options) do
       {:ok,

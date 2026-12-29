@@ -95,10 +95,16 @@ defmodule NativeElixirPdfUtilities.Validators.TextResourceValidator do
 
   defp prepare_instruction(instruction, document, resources, state, page, depth) do
     case instruction do
-      %{operator: "BDC", operands: [_tag, properties]} ->
-        with {:ok, properties} <- marked_properties(document, resources, properties, page),
+      %{operator: "BDC", operands: [tag, properties]} ->
+        with {:ok, properties, member} <- marked_properties(document, resources, properties, page),
              {:ok, text, preparation} <-
                replacement_text(document, properties, page, state.preparation) do
+          # Keep the original group reference in the resource scope where it was found.
+          instruction =
+            if tag == {:name, "OC"},
+              do: Map.put(instruction, :membership, member),
+              else: instruction
+
           {:ok, Map.put(instruction, :actual_text, text), %{state | preparation: preparation}}
         end
 
@@ -202,11 +208,11 @@ defmodule NativeElixirPdfUtilities.Validators.TextResourceValidator do
              {:ok, properties} <- Reader.dictionary(document, Map.get(resources, "Properties")),
              {:ok, value} <- required_value(properties, name, "marked-content property", page),
              {:ok, dictionary} <- Reader.dictionary(document, value) do
-          {:ok, dictionary}
+          {:ok, dictionary, value}
         end
 
       properties ->
-        {:ok, properties}
+        {:ok, properties, properties}
     end
   end
 

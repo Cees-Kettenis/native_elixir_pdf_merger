@@ -19,6 +19,13 @@ end
 `report.warnings` even when the change list is empty. For example, a PDF
 note can trigger `:unsupported_annotations`.
 
+Compare uses each PDF’s saved default layer settings for text, images, vector
+artwork and form field appearances. It follows nested layers, membership
+policies and visibility expressions. It does not simulate manual toggles,
+alternate configurations or print settings. If a layer has a viewer rule
+such as a zoom range, or its visibility cannot be resolved, check the pages
+marked `:optional_content` in a viewer with the intended settings.
+
 A complete comparison covers only the features you chose to compare.
 Changes to bookmarks or attachments alone can still return
 `changed?: false` and `complete?: true`.

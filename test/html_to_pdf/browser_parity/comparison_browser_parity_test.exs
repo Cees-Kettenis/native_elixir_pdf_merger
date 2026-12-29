@@ -1,7 +1,7 @@
 defmodule NativeElixirPdfUtilities.HtmlToPdf.ComparisonBrowserParityTest do
   use ExUnit.Case, async: true
 
-  alias NativeElixirPdfUtilities.{Compare, HtmlToPdf}
+  alias NativeElixirPdfUtilities.{Compare, HtmlToPdf, Stamp}
   alias NativeElixirPdfUtilities.TestSupport.{BrowserFixturePages, Paths, PdfVisualCompare}
 
   @moduletag :browser_parity
@@ -60,6 +60,29 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.ComparisonBrowserParityTest do
           assert blue == 0
         end
       end
+    end
+
+    # Reuse Chromium's lime stripe for two levels of PDF transparency.
+    # Each stamp applies its opacity to the whole group (ISO 32000-1 §11.6.6).
+    assert {:ok, blank} = HtmlToPdf.render("", page_size: {300, 420}, margin: 0)
+    assert {:ok, half} = Stamp.overlay(blank, original, opacity: 0.5)
+    assert {:ok, light} = Stamp.overlay(blank, half, opacity: 0.25)
+    assert {:ok, dark} = Stamp.overlay(blank, half, opacity: 0.75)
+    assert {:ok, review} = Compare.visual(light, dark, pages: :changed, summary: false)
+
+    assert [%{width: 1190} = sheet] =
+             PdfVisualCompare.rasterize_pdf!(review,
+               artifact_dir: Paths.project("tmp/browser_parity/comparison/transparency")
+             )
+
+    {0, green, 0} = pixel(chromium, 70, 347)
+
+    for {left, opacity} <- [{28, 0.25}, {604, 0.75}] do
+      {r, g, b} = pixel(sheet, left + floor(70 * 738 / 420), 64 + floor(347 * 738 / 420))
+      white = 255 * (1 - 0.5 * opacity)
+      assert_in_delta r, 0.86 * white + 0.14 * 204, 2
+      assert_in_delta g, 0.86 * green + 0.14 * 122, 2
+      assert_in_delta b, 0.86 * white, 2
     end
   end
 

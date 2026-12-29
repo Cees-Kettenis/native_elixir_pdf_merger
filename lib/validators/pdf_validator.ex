@@ -584,6 +584,7 @@ defmodule NativeElixirPdfUtilities.Validators.PdfValidator do
           required(:page_tree_ref) => ref(),
           required(:pages) => [page_context()],
           optional(:comparison_sizes) => %{pos_integer() => map()},
+          optional(:comparison_layers) => %{{:ref, ref()} => boolean() | :ignored | :unknown},
           optional(:widget_artwork) => %{pos_integer() => {map(), iodata()}},
           optional(:protection) => map(),
           optional(:approval_edit) => :metadata | :outlines | :stamp,

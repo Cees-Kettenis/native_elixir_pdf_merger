@@ -48,7 +48,7 @@ defmodule NativeElixirPdfUtilities.StampRasterTest do
        %{
          artifact_dir: directory
        } do
-    alias NativeElixirPdfUtilities.{Merge, Split, Transform}
+    alias NativeElixirPdfUtilities.{Compare, Merge, Split, Transform}
     alias NativeElixirPdfUtilities.Pdf.{IncrementalWriter, Reader}
 
     page = %{size: {100.0, 100.0}, boxes: []}
@@ -140,6 +140,19 @@ defmodule NativeElixirPdfUtilities.StampRasterTest do
       end
 
     [hidden, visible] = layers
+
+    assert {:ok,
+            %{complete?: true, changes: [%{action: :added, revised: %{page: 1}}], pdf: review}} =
+             Compare.compare(hidden, visible, pages: :changed, summary: false, include_pdf: true)
+
+    # The same swatch must stay hidden on the left and visible on the right.
+    assert [%{width: 1190, pixels: pixels}] =
+             PdfVisualCompare.rasterize_pdf!(review, artifact_dir: directory)
+
+    assert binary_part(pixels, (343 * 1190 + 307) * 3, 3) == <<255, 255, 255>>
+    assert <<red, green, blue>> = binary_part(pixels, (343 * 1190 + 883) * 3, 3)
+    assert blue > 200 and red < 50 and green < 50
+
     assert {:ok, revised} = Stamp.overlay(blank, hidden)
     assert {:ok, revised_context} = Reader.read_validated(revised)
     assert revised_context.declaration.version == {1, 7}

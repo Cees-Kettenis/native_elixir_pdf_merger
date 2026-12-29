@@ -81,6 +81,7 @@ defmodule NativeElixirPdfUtilities.Validators.CompareFieldValidator do
            font_key(document, resources, hd(contents), page, {next, fonts}) do
       source = %{
         number: page,
+        memberships: [widget.dictionary["OC"], stream.dictionary["OC"]],
         ref: stream.ref,
         media_box: box,
         rotation: 0,
@@ -127,10 +128,12 @@ defmodule NativeElixirPdfUtilities.Validators.CompareFieldValidator do
           Enum.flat_map(instructions, fn instruction ->
             case instruction do
               %{decoded: decoded} ->
-                decoded.width_codes
+                Map.get(decoded, :width_codes, decoded.codes)
 
               %{prepared_values: values} ->
-                for {:text, text} <- values, code <- text.width_codes, do: code
+                for {:text, text} <- values,
+                    code <- Map.get(text, :width_codes, text.codes),
+                    do: code
 
               _ ->
                 []

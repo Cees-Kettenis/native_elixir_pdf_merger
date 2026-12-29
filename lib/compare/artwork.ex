@@ -7,6 +7,7 @@ defmodule NativeElixirPdfUtilities.Compare.Artwork do
 
   alias NativeElixirPdfUtilities.Validators.{
     ComparisonArtworkValidator,
+    ComparisonLayerValidator,
     PdfValidator,
     TextValidator
   }
@@ -16,7 +17,7 @@ defmodule NativeElixirPdfUtilities.Compare.Artwork do
   @color_sizes %{"g" => 1, "G" => 1, "rg" => 3, "RG" => 3, "k" => 4, "K" => 4}
   @fill ~w(f F f* B B* b b*)
   @stroke ~w(S s B B* b b*)
-  @non_paint ~w(BT ET Tf Tm Td TD T* TL Tc Tw Tz Ts Tj TJ ' " BMC BDC EMC MP DP BX EX)
+  @non_paint ~w(BT ET Tf Tm Td TD T* TL Tc Tw Tz Ts Tj TJ ' " MP DP BX EX)
 
   @doc false
   @spec extract(TextValidator.context(), [map()], map()) ::
@@ -30,6 +31,7 @@ defmodule NativeElixirPdfUtilities.Compare.Artwork do
           fill: [0.0, 0.0, 0.0],
           stroke: [0.0, 0.0, 0.0],
           opacity: %{},
+          group: nil,
           clip: nil,
           form_clip: nil,
           text_clip: [],
@@ -46,11 +48,14 @@ defmodule NativeElixirPdfUtilities.Compare.Artwork do
           images: [],
           vectors: [],
           paint_index: 0,
+          group_index: 0,
           text_styles: %{},
           pending_clip: [],
           applied_clip: MapSet.new(),
           text_paint_indices: %{},
           warnings: [],
+          visible?: true,
+          marked: [],
           cache: cache,
           graphics: graphics,
           stack: [],
@@ -58,6 +63,8 @@ defmodule NativeElixirPdfUtilities.Compare.Artwork do
         }
 
         context = %{document: prepared.document, page: page, opts: opts}
+
+        state = Enum.reduce(Map.get(source, :memberships, []), state, &layer(&2, &1, context))
 
         case walk(List.flatten(source.contents), state, context) do
           {:ok, output} ->
@@ -138,10 +145,19 @@ defmodule NativeElixirPdfUtilities.Compare.Artwork do
             end
 
           child = %{transformed.graphics | resources: resources, scope: scope, form_clip: clip}
-          nested = %{state | graphics: child, stack: [], path: []}
+          nested = %{state | graphics: child, stack: [], path: [], marked: []}
+          nested = layer(nested, dictionary["OC"], context)
 
-          with {:ok, result} <- walk(instructions, nested, context) do
-            {:ok, %{result | graphics: graphics, stack: state.stack, path: state.path}}
+          with {:ok, result} <- walk_form(instructions, nested, context, dictionary["Group"]) do
+            {:ok,
+             %{
+               result
+               | graphics: graphics,
+                 stack: state.stack,
+                 path: state.path,
+                 visible?: state.visible?,
+                 marked: state.marked
+             }}
           end
         end
 
@@ -191,7 +207,10 @@ defmodule NativeElixirPdfUtilities.Compare.Artwork do
 
       %{operator: op} when op in @stroke or op in @fill ->
         op = if op == "F", do: "f", else: op
-        if layout?, do: {:ok, paint(state, context.page, op)}, else: {:ok, %{state | path: []}}
+
+        if layout? and state.visible?,
+          do: {:ok, paint(state, context.page, op)},
+          else: {:ok, %{state | path: []}}
 
       %{operator: "ET"} when state.pending_clip != [] ->
         clip = Enum.reverse(state.pending_clip, graphics.text_clip)
@@ -227,19 +246,96 @@ defmodule NativeElixirPdfUtilities.Compare.Artwork do
 
         {:ok, result}
 
-      %{operator: op, operands: [{:name, "OC"} | _]} when op in ["BMC", "BDC"] ->
-        {:ok, warn(state, :unsupported_graphics)}
+      %{operator: op} when op in ["BMC", "BDC"] ->
+        state = %{state | marked: [state.visible? | state.marked]}
 
-      %{operator: "BDC", actual_text: text} when is_binary(text) ->
-        if context.opts[:mode] == :strict or (context.opts[:mode] == :content and layout?),
-          do: {:ok, warn(state, :actual_text)},
-          else: {:ok, state}
+        state =
+          case instruction do
+            %{membership: member} ->
+              layer(state, member, context)
+
+            %{operands: [{:name, "OC"} | _]} ->
+              warn(state, :unsupported_graphics)
+
+            _ ->
+              state
+          end
+
+        if is_binary(instruction[:actual_text]) and
+             (context.opts[:mode] == :strict or (context.opts[:mode] == :content and layout?)),
+           do: {:ok, warn(state, :actual_text)},
+           else: {:ok, state}
+
+      %{operator: "EMC"} ->
+        [visible? | rest] = state.marked
+        {:ok, %{state | visible?: visible?, marked: rest}}
 
       %{operator: op} when op in @non_paint or op in ~w(w J j M d h) ->
         {:ok, state}
 
       _ ->
         {:ok, warn(state, :unsupported_graphics)}
+    end
+  end
+
+  # Marked content suppresses painting only. Graphics state changes and
+  # text advances still apply, independently of the q/Q stack.
+  defp layer(state, member, context) do
+    if state.visible? and member != nil do
+      layers = context.opts[:layers] || %{}
+
+      case ComparisonLayerValidator.visible?(context.document, layers, member) do
+        true -> state
+        false -> %{state | visible?: false}
+        :unknown -> warn(state, :optional_content)
+      end
+    else
+      state
+    end
+  end
+
+  # ISO 32000-1 §11.6.6. Paint a group with fresh alpha constants, then
+  # apply the caller's nonstroking alpha once to its composite. Keep separate
+  # invocations distinct even if two groups use exactly the same settings.
+  defp walk_form(instructions, state, context, entry) do
+    case ComparisonArtworkValidator.group(context.document, entry) do
+      :none ->
+        walk(instructions, state, context)
+
+      :unsupported ->
+        walk(instructions, warn(state, :unsupported_group), context)
+
+      {:ok, attributes} ->
+        graphics = state.graphics
+        alpha = graphics.opacity[:fill_opacity]
+
+        group =
+          if alpha == 0 or graphics.group == :hidden do
+            :hidden
+          else
+            digest({graphics.group, state.group_index, alpha, attributes})
+            |> Base.encode16(case: :lower)
+          end
+
+        child = %{graphics | opacity: %{}, group: group}
+        # Number only painted siblings in this scope. Empty forms and the
+        # number of marks in a preceding group must not renumber later groups.
+        with {:ok, result} <-
+               walk(instructions, %{state | graphics: child, group_index: 0}, context) do
+          next =
+            if result.paint_index > state.paint_index,
+              do: state.group_index + 1,
+              else: state.group_index
+
+          {:ok, %{result | group_index: next}}
+        end
+    end
+  end
+
+  defp paint_key(state, paint) do
+    case state.graphics.group do
+      nil -> digest(paint)
+      group -> digest({group, paint})
     end
   end
 
@@ -289,10 +385,23 @@ defmodule NativeElixirPdfUtilities.Compare.Artwork do
         end
 
       style = Map.merge(style, graphics.opacity)
+
+      style =
+        case {state.visible?, graphics.group} do
+          {true, nil} -> style
+          {true, group} when group != :hidden -> Map.put(style, :group, group)
+          _ -> Map.merge(style, %{fill_opacity: 0, stroke_opacity: 0})
+        end
+
       style = if graphics.clip, do: Map.put(style, :clip, graphics.clip), else: style
-      state = if graphics.clip, do: warn(state, :clipped_text), else: state
+
+      state =
+        if state.visible? and graphics.clip != nil, do: warn(state, :clipped_text), else: state
+
       # Text extraction estimates advances, not the ink bounds of individual glyphs.
-      state = if graphics.form_clip, do: warn(state, :form_clip), else: state
+      state =
+        if state.visible? and graphics.form_clip != nil, do: warn(state, :form_clip), else: state
+
       index = map_size(state.text_styles)
 
       painted =
@@ -309,7 +418,7 @@ defmodule NativeElixirPdfUtilities.Compare.Artwork do
         | text_styles: Map.put(state.text_styles, index, style),
           pending_clip: pending,
           text_paint_indices: Map.put(state.text_paint_indices, index, state.paint_index),
-          paint_index: state.paint_index + 1
+          paint_index: if(state.visible?, do: state.paint_index + 1, else: state.paint_index)
       }
     end
   end
@@ -327,28 +436,37 @@ defmodule NativeElixirPdfUtilities.Compare.Artwork do
 
     with {:ok, item} <- prepared do
       cache = if ref, do: Map.put(state.cache, key, item), else: state.cache
-      points = points("re", [0, 0, 1, 1], graphics.ctm)
-      box = bounds(points)
-      tint = if item.stencil?, do: graphics.fill
-
-      fingerprint =
-        digest({item.key, tint, graphics.opacity[:fill_opacity], normalize(points, box)})
-
-      image =
-        item
-        |> Map.drop([:stencil?])
-        |> Map.merge(%{
-          rect: Geometry.rect(context.page, box),
-          key: fingerprint,
-          paint_index: state.paint_index
-        })
-
-      state = if item.encoded?, do: warn(state, :encoded_image), else: state
-      state = if graphics.opacity[:fill_opacity] == 0, do: state, else: check_clip(state, box)
-
-      {:ok,
-       %{state | cache: cache, images: [image | state.images], paint_index: state.paint_index + 1}}
+      state = %{state | cache: cache}
+      scoped = layer(state, item.membership, context)
+      if scoped.visible?, do: {:ok, record_image(item, scoped, context.page)}, else: {:ok, state}
     end
+  end
+
+  defp record_image(item, state, page) do
+    graphics = state.graphics
+    points = points("re", [0, 0, 1, 1], graphics.ctm)
+    box = bounds(points)
+    tint = if item.stencil?, do: graphics.fill
+
+    fingerprint =
+      paint_key(
+        state,
+        {item.key, tint, graphics.opacity[:fill_opacity], normalize(points, box)}
+      )
+
+    image =
+      item
+      |> Map.drop([:stencil?, :membership])
+      |> Map.merge(%{
+        rect: Geometry.rect(page, box),
+        key: fingerprint,
+        paint_index: state.paint_index
+      })
+
+    state = if item.encoded?, do: warn(state, :encoded_image), else: state
+    state = if graphics.opacity[:fill_opacity] == 0, do: state, else: check_clip(state, box)
+
+    %{state | images: [image | state.images], paint_index: state.paint_index + 1}
   end
 
   defp points(operator, values, [a, b, c, d, e, f]) do
@@ -403,7 +521,7 @@ defmodule NativeElixirPdfUtilities.Compare.Artwork do
     state = if visible, do: check_clip(state, ink), else: state
 
     vector = %{
-      key: digest({operator, path, fill, stroke}),
+      key: paint_key(state, {operator, path, fill, stroke}),
       rect: Geometry.rect(page, box),
       ink_rect: Geometry.rect(page, ink),
       cap_radius: radius * page.user_unit,

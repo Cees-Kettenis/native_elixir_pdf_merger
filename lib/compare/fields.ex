@@ -45,9 +45,9 @@ defmodule NativeElixirPdfUtilities.Compare.Fields do
           for {side, fields} <- [original: before, revised: current],
               {_, field} <- fields,
               widget <- field.widgets,
-              widget[:appearance] == :unresolved,
+              reason <- appearance_warnings(widget.appearance),
               uniq: true,
-              do: %{source: side, page: widget.page, reason: :widget_appearance}
+              do: %{source: side, page: widget.page, reason: reason}
 
         order =
           if opts.compare_layout do
@@ -87,6 +87,8 @@ defmodule NativeElixirPdfUtilities.Compare.Fields do
   end
 
   defp field_data(field, context, opts) do
+    opts = Map.put(opts, :layers, context[:comparison_layers])
+
     widgets =
       Enum.map(field.widgets, fn widget ->
         page = Map.fetch!(context.comparison_sizes, widget.page)
@@ -117,6 +119,14 @@ defmodule NativeElixirPdfUtilities.Compare.Fields do
     |> Map.merge(location)
   end
 
+  defp appearance_warnings(appearance) do
+    case appearance do
+      :unresolved -> [:widget_appearance]
+      %{warnings: warnings} -> warnings
+      _ -> []
+    end
+  end
+
   defp appearance(prepared, opts) do
     case prepared do
       {%{pages: [source]} = context, attributes} ->
@@ -128,21 +138,29 @@ defmodule NativeElixirPdfUtilities.Compare.Fields do
           words = Enum.map(words, &Map.drop(&1, [:text]))
           # Include raw operators for clips and effects the page comparator cannot model.
           extra =
-            if art.warnings -- [:clipped_text, :form_clip] != [] do
+            if art.warnings -- [:clipped_text, :form_clip, :optional_content] != [] do
               for op <- List.flatten(source.contents), do: {op.operator, op.operands}
             end
 
           paint =
             words
             |> Enum.map(
-              &Map.take(&1.style.paint, [:fill, :stroke, :fill_opacity, :stroke_opacity])
+              &Map.take(&1.style.paint, [:fill, :stroke, :fill_opacity, :stroke_opacity, :group])
             )
             |> Enum.dedup()
 
-          %{
+          appearance = %{
             key: digest({attributes, art.images, art.vectors, words, extra}),
             paint: digest({paint, art.vectors, art.images, Enum.map(words, & &1.key)})
           }
+
+          case Enum.filter(
+                 art.warnings,
+                 &(&1 in [:optional_content, :unsupported_group])
+               ) do
+            [] -> appearance
+            warnings -> Map.put(appearance, :warnings, warnings)
+          end
         else
           error -> CompareFieldValidator.unavailable(error)
         end
@@ -205,7 +223,11 @@ defmodule NativeElixirPdfUtilities.Compare.Fields do
   end
 
   defp appearance_key(appearance, normalized?) do
-    if normalized? and is_map(appearance), do: appearance.paint, else: appearance
+    case appearance do
+      %{paint: paint} when normalized? -> paint
+      %{key: key} -> key
+      status -> status
+    end
   end
 
   defp affected(field, [first | _] = widgets) do

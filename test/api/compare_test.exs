@@ -8,12 +8,56 @@ defmodule NativeElixirPdfUtilities.CompareTest do
     HtmlToPdf,
     Info,
     Merge,
+    Stamp,
     Text,
     Transform
   }
 
   alias NativeElixirPdfUtilities.Pdf.{IncrementalWriter, Reader}
   alias NativeElixirPdfUtilities.TestSupport.Paths
+
+  @tag :tmp_dir
+  test "translucent artwork keeps the opacity of the enclosing stamp", %{tmp_dir: dir} do
+    opts = [page_size: {100, 100}, system_font_discovery: false]
+    assert {:ok, base} = HtmlToPdf.render("<p></p>", opts)
+
+    assert {:ok, top} =
+             HtmlToPdf.render(
+               "<div style='background:rgba(255,0,0,0.5);width:100px;height:100px'></div>",
+               opts
+             )
+
+    assert {:ok, a} = Stamp.overlay(base, top, opacity: 0.25)
+    assert {:ok, b} = Stamp.overlay(base, top, opacity: 0.75)
+    assert {:ok, copy} = Merge.merge([a])
+    assert {:ok, %{changed?: false, complete?: true}} = Compare.compare(a, copy)
+    assert {:ok, %{changed?: false, complete?: true}} = Compare.compare(a, b, mode: :content)
+    left = Path.join(dir, "original.pdf")
+    right = Path.join(dir, "revised.pdf")
+    File.write!(left, a)
+    File.write!(right, b)
+
+    for mode <- [:strict, :visual] do
+      assert {:ok, %{changed?: true, complete?: true, changes: [%{subject: :vector}]} = report} =
+               Compare.compare(a, b, mode: mode)
+
+      assert {:ok, ^report} = Compare.compare_files(left, right, mode: mode)
+
+      for layout <- [:side_by_side, :tracked_changes, :overlay] do
+        assert {:ok, pdf} =
+                 Compare.visual(a, b,
+                   mode: mode,
+                   presentation: layout,
+                   pages: :changed,
+                   summary: false
+                 )
+
+        assert {:ok, text} = Text.extract(pdf)
+        assert text =~ "Page 1"
+        refute text =~ "Document comparison"
+      end
+    end
+  end
 
   test "a revised purchase order identifies the changed amount and an inserted page" do
     html = File.read!(Paths.fixture("html_to_pdf/documents/purchase_order.html"))

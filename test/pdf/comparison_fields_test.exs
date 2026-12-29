@@ -16,6 +16,124 @@ defmodule NativeElixirPdfUtilities.Compare.FieldsTest do
   }
   @pairs [%{original: 1, revised: 1, action: :matched}]
 
+  test "simple font appearances compare both Tj and TJ without CID width codes" do
+    for show <- ["(HI) Tj", "[(H) 0 (I)] TJ"] do
+      make = fn gray -> button("#{gray} g BT /F 24 Tf 12 20 Td #{show} ET") end
+      a = make.(0)
+      assert {:ok, copy} = Info.put(a, %{title: "Copy"})
+      assert {:ok, %{complete?: true, changed?: false}} = Compare.compare(a, copy)
+
+      for mode <- [:strict, :visual] do
+        assert {:ok, %{complete?: true, changes: [%{subject: :appearance}]}} =
+                 Compare.compare(a, make.(0.5), mode: mode)
+      end
+    end
+  end
+
+  test "a widget compares the invocation of a translucent text group with shared resources" do
+    assert {:ok, %{changes: [%{subject: :appearance}]}} =
+             Compare.compare(button("/Light gs /Mark Do"), button("/Dark gs /Mark Do"))
+  end
+
+  test "widgets, appearance streams and nested forms use the saved layer state" do
+    for scope <- [:widget, :appearance, :mark] do
+      a = button("/Mark Do", scope)
+      assert {:ok, copy} = Info.put(a, %{title: "Copy"})
+
+      assert {:ok, %{complete?: true, changed?: false}} = Compare.compare(a, copy)
+      b = button("/Mark Do", scope, %{"BaseState" => {:name, "OFF"}})
+
+      for mode <- [:strict, :visual] do
+        assert {:ok, %{complete?: true, changes: [%{subject: :appearance}]}} =
+                 Compare.compare(a, b, mode: mode)
+      end
+
+      assert {:ok, %{complete?: true, changed?: false}} =
+               Compare.compare(a, b, compare_forms: false)
+
+      rule = %{
+        "Event" => {:name, "View"},
+        "Category" => [{:name, "Language"}],
+        "OCGs" => [{:ref, {8, 0}}]
+      }
+
+      assert {:ok,
+              %{
+                changed?: false,
+                complete?: false,
+                warnings: [%{page: 1, reason: :optional_content}]
+              }} =
+               Compare.compare(a, button("/Mark Do", scope, %{"AS" => [rule]}))
+    end
+  end
+
+  defp button(body, layer \\ nil, config \\ %{}) do
+    ref = fn n -> {:ref, {n, 0}} end
+
+    optional = fn dict, scope ->
+      if layer == scope, do: Map.put(dict, "OC", ref.(8)), else: dict
+    end
+
+    catalog = %{
+      "Type" => {:name, "Catalog"},
+      "Pages" => ref.(2),
+      "AcroForm" => %{"Fields" => [ref.(4)]},
+      "OCProperties" => %{"OCGs" => [ref.(8)], "D" => config}
+    }
+
+    page = %{
+      "Type" => {:name, "Page"},
+      "Parent" => ref.(2),
+      "MediaBox" => [0, 0, 100, 100],
+      "Resources" => %{},
+      "Annots" => [ref.(4)]
+    }
+
+    widget = %{
+      "Subtype" => {:name, "Widget"},
+      "FT" => {:name, "Btn"},
+      "Ff" => 65536,
+      "Rect" => [0, 0, 100, 100],
+      "T" => {:string, "Logo"},
+      "AP" => %{"N" => ref.(5)}
+    }
+
+    resources = %{
+      "Font" => %{"F" => ref.(7)},
+      "ExtGState" => %{
+        "Light" => %{"ca" => 0.25},
+        "Dark" => %{"ca" => 0.75},
+        "Half" => %{"ca" => 0.5}
+      }
+    }
+
+    form = %{"Subtype" => {:name, "Form"}, "BBox" => [0, 0, 100, 100], "Resources" => resources}
+    appearance = put_in(form, ["Resources", "XObject"], %{"Mark" => ref.(6)})
+    mark = Map.put(form, "Group", %{"S" => {:name, "Transparency"}, "I" => true})
+
+    font = %{
+      "Type" => {:name, "Font"},
+      "Subtype" => {:name, "Type1"},
+      "BaseFont" => {:name, "Helvetica"}
+    }
+
+    objects = [
+      {1, 0, {:value, catalog}},
+      {2, 0, {:value, %{"Type" => {:name, "Pages"}, "Kids" => [ref.(3)], "Count" => 1}}},
+      {3, 0, {:value, page}},
+      {4, 0, {:value, optional.(widget, :widget)}},
+      {5, 0, {:stream, optional.(appearance, :appearance), body}},
+      {6, 0, {:stream, optional.(mark, :mark), "/Half gs BT /F 24 Tf 12 20 Td (HI) Tj ET"}},
+      {7, 0, {:value, font}},
+      {8, 0, {:value, %{"Type" => {:name, "OCG"}, "Name" => {:string, "Logo"}}}}
+    ]
+
+    assert {:ok, pdf} =
+             IncrementalWriter.write_document("%PDF-1.7\n", %{"Root" => ref.(1)}, objects)
+
+    pdf
+  end
+
   test "visible appearance changes have their own location even when field values agree" do
     for {before, current} <- [
           {"placeholder='EUR'", "placeholder='USD'"},

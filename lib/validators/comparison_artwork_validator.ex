@@ -58,6 +58,26 @@ defmodule NativeElixirPdfUtilities.Validators.ComparisonArtworkValidator do
     end)
   end
 
+  @doc "Resolves the compositing attributes independently of PDF object numbers."
+  @spec group(map(), term()) :: :none | {:ok, term()} | :unsupported
+  def group(document, entry) do
+    if is_nil(entry) do
+      :none
+    else
+      with {:ok, group} <- PdfValidator.dictionary(document, entry),
+           true <- PdfValidator.named?(document, group["S"], "Transparency"),
+           {:ok, isolated} when is_boolean(isolated) <-
+             PdfValidator.optional_entry(document, group, "I", false),
+           {:ok, knockout} when is_boolean(knockout) <-
+             PdfValidator.optional_entry(document, group, "K", false),
+           {:ok, space} <- PdfValidator.value_signature(document, group["CS"]) do
+        {:ok, {isolated, knockout, space}}
+      else
+        _ -> :unsupported
+      end
+    end
+  end
+
   @doc false
   @spec image(map(), map(), map()) :: {:ok, map()} | {:error, Diagnostics.detailed_error()}
   def image(document, graphics, image) do
@@ -78,6 +98,7 @@ defmodule NativeElixirPdfUtilities.Validators.ComparisonArtworkValidator do
          key: {samples, signature},
          width: image.width,
          height: image.height,
+         membership: source.dictionary["OC"],
          stencil?: signature["ImageMask"] == true,
          encoded?: encoded?
        }}

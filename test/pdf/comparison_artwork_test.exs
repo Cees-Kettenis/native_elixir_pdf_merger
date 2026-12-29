@@ -16,6 +16,278 @@ defmodule NativeElixirPdfUtilities.ComparisonArtworkTest do
     "ColorSpace" => {:name, "DeviceRGB"}
   }
 
+  test "overlapping fills distinguish one transparency group from two separate invocations" do
+    a = "1 0 0 rg 0 0 70 60 re f "
+    b = "1 0 0 rg 30 0 70 60 re f"
+    form = %{"Subtype" => {:name, "Form"}, "BBox" => [0, 0, 100, 100]}
+    group = Map.put(form, "Group", %{"S" => {:name, "Transparency"}, "I" => true})
+
+    resources = %{
+      "XObject" => %{"A" => ref(5), "B" => ref(6)},
+      "ExtGState" => %{"Half" => %{"ca" => 0.5}}
+    }
+
+    combined = document("/Half gs /A Do", resources, [{5, 0, {:stream, group, a <> b}}])
+    plain = document("/Half gs /A Do", resources, [{5, 0, {:stream, form, a <> b}}])
+
+    separate = fn first, second ->
+      document("/Half gs /A Do /B Do", resources, [
+        {5, 0, {:stream, group, first}},
+        {6, 0, {:stream, group, second}}
+      ])
+    end
+
+    split = separate.(a, b)
+
+    empty_first =
+      document("/Half gs /B Do /A Do", resources, [
+        {5, 0, {:stream, group, a <> b}},
+        {6, 0, {:stream, group, "q Q"}}
+      ])
+
+    assert {:ok, %{changed?: false, complete?: true}} = Compare.compare(combined, empty_first)
+
+    # Keep the same position within each group but move the overlapping
+    # fills apart. The other marks lie outside both fills.
+    c = "1 0 0 rg 0 80 20 20 re f "
+    d = "1 0 0 rg 80 80 20 20 re f "
+
+    assert {:ok, %{changed?: true, complete?: true}} =
+             Compare.compare(separate.(a <> b, c <> d), separate.(a <> d, c <> b))
+
+    for revised <- [plain, split] do
+      assert {:ok, %{changed?: true, complete?: true}} = Compare.compare(combined, revised)
+    end
+  end
+
+  test "nested groups retain the invoking opacity for strokes, images and text" do
+    group = %{
+      "Subtype" => {:name, "Form"},
+      "BBox" => [0, 0, 100, 100],
+      "Group" => %{"S" => {:name, "Transparency"}, "I" => true}
+    }
+
+    make = fn opacity, body ->
+      resources = %{
+        "ExtGState" => %{"Outer" => %{"ca" => opacity}, "Inner" => %{"ca" => 0.5, "CA" => 0.5}},
+        "Font" => %{"F" => %{"Subtype" => {:name, "Type1"}, "BaseFont" => {:name, "Helvetica"}}},
+        "XObject" => %{"A" => ref(5), "B" => ref(6), "Im" => ref(7)}
+      }
+
+      document("q /Outer gs /A Do Q 1 1 5 5 re f", resources, [
+        {5, 0, {:stream, group, "/Inner gs /B Do"}},
+        {6, 0, {:stream, group, "/Inner gs " <> body}},
+        {7, 0, {:stream, @image, <<255, 0, 0>>}}
+      ])
+    end
+
+    for body <- [
+          "10 10 80 80 re S",
+          "80 0 0 80 10 10 cm /Im Do",
+          "BT /F 12 Tf 10 10 Td (Hi) Tj ET"
+        ] do
+      assert {:ok, %{changed?: true, changes: [_]}} =
+               Compare.compare(make.(0.25, body), make.(0.75, body))
+    end
+
+    assert {:ok, %{changed?: false}} =
+             Compare.compare(make.(0, "BT /F 12 Tf (A) Tj ET"), make.(0, "BT /F 12 Tf (B) Tj ET"),
+               mode: :visual
+             )
+  end
+
+  test "unknown groups and optional marked content report unsupported visibility" do
+    form = %{
+      "Subtype" => {:name, "Form"},
+      "BBox" => [0, 0, 100, 100],
+      "Group" => %{"S" => {:name, "Unknown"}}
+    }
+
+    pdf =
+      document("/A Do", %{"XObject" => %{"A" => ref(5)}}, [
+        {5, 0, {:stream, form, "0 0 10 10 re f"}}
+      ])
+
+    assert {:ok, [%{warnings: [:unsupported_group]}]} = extract(pdf)
+
+    layer = %{"Type" => {:name, "OCG"}, "Name" => {:string, "Overlay"}}
+    properties = %{"Properties" => %{"Layer" => ref(5)}}
+    marked = document("/OC /Layer BDC 0 0 10 10 re f EMC", properties, [{5, 0, {:value, layer}}])
+    assert {:ok, [%{warnings: [:optional_content]}]} = extract(marked)
+  end
+
+  test "optional content attached to a form or image keeps the page for review" do
+    for {dictionary, data} <- [
+          {%{"Subtype" => {:name, "Form"}, "BBox" => [0, 0, 1, 1]}, "0 0 1 1 re f"},
+          {@image, <<255, 0, 0>>}
+        ] do
+      make = fn off ->
+        layer = %{"Type" => {:name, "OCG"}, "Name" => {:string, "Overlay"}}
+        props = %{"OCGs" => [ref(6)], "D" => %{"OFF" => off}}
+
+        document(
+          "100 0 0 100 0 0 cm /Art Do",
+          %{"XObject" => %{"Art" => ref(5)}},
+          [
+            {5, 0, {:stream, Map.put(dictionary, "OC", ref(6)), data}},
+            {6, 0, {:value, layer}}
+          ],
+          %{"OCProperties" => props}
+        )
+      end
+
+      for mode <- [:strict, :visual] do
+        assert {:ok,
+                %{complete?: true, changed?: true, warnings: [], changes: [change], pdf: review}} =
+                 Compare.compare(make.([]), make.([ref(6)]),
+                   mode: mode,
+                   include_pdf: true,
+                   pages: :changed,
+                   summary: false
+                 )
+
+        assert %{action: :removed, original: %{page: 1}} = change
+        assert {:ok, text} = Text.extract(review)
+        assert text =~ "Side by side"
+        refute text =~ "Partial comparison"
+      end
+    end
+  end
+
+  test "marked layers nest independently of graphics saves and ordinary tags" do
+    body = """
+    /OC /Outer BDC
+      /Span BMC q 1 0 0 rg Q EMC
+      /OC /Inner BDC 0 0 30 30 re f EMC
+      40 0 30 30 re f
+    EMC
+    0 50 30 30 re f
+    """
+
+    visible = layered(body, %{})
+    hide = layered(body, %{"OFF" => [ref(5)]})
+    show_inner_only = layered(body, %{"BaseState" => {:name, "OFF"}, "ON" => [ref(6)]})
+    assert {:ok, %{changes: [_, _], complete?: true}} = Compare.compare(visible, hide)
+    assert {:ok, %{changed?: false, complete?: true}} = Compare.compare(hide, show_inner_only)
+
+    assert {:ok, %{changes: [_], complete?: true}} =
+             Compare.compare(visible, layered(body, %{"OFF" => [ref(6)]}))
+
+    assert {:ok, %{changed?: false}} = Compare.compare(visible, hide, mode: :content)
+  end
+
+  test "hidden paint still sets the colour for subsequent visible paths" do
+    body = "/OC /Outer BDC 1 0 0 rg 0 0 10 10 re f EMC 40 0 10 10 re f"
+    hidden = layered(body, %{"OFF" => [ref(5)]})
+    red = layered("1 0 0 rg 40 0 10 10 re f", %{})
+    assert {:ok, %{complete?: true, changed?: false}} = Compare.compare(hidden, red)
+  end
+
+  test "layered text keeps its advance and visual mode skips hidden words" do
+    body = "BT /F 10 Tf 10 50 Td /OC /Outer BDC (ONE) Tj EMC ( TWO) Tj ET"
+    a = layered(body, %{})
+    b = layered(body, %{"OFF" => [ref(5)]})
+    assert {:ok, %{changed?: true, complete?: true}} = Compare.compare(a, b)
+
+    assert {:ok, %{changes: [%{type: :text, action: :removed, original: %{text: "ONE"}}]}} =
+             Compare.compare(a, b, mode: :visual)
+
+    assert {:ok, %{changed?: false}} = Compare.compare(a, b, mode: :content)
+  end
+
+  test "membership policies and expressions affect only the artwork they control" do
+    body = "/OC /Member BDC 0 0 20 20 re f EMC"
+    off = %{"OFF" => [ref(6)]}
+
+    for {policy, changed} <- [
+          {"AnyOn", false},
+          {"AllOn", true},
+          {"AnyOff", true},
+          {"AllOff", false}
+        ] do
+      membership = %{"P" => {:name, policy}, "OCGs" => [ref(5), ref(6)]}
+
+      assert {:ok, %{changed?: ^changed, complete?: true}} =
+               Compare.compare(layered(body, %{}, membership), layered(body, off, membership))
+    end
+
+    for membership <- [
+          %{"OCGs" => ref(6)},
+          %{
+            "P" => {:name, "AllOff"},
+            "OCGs" => [ref(5)],
+            "VE" => [{:name, "Or"}, [{:name, "Not"}, ref(5)], [{:name, "And"}, ref(5), ref(6)]]
+          }
+        ] do
+      assert {:ok, %{changes: [%{action: :removed}], complete?: true}} =
+               Compare.compare(layered(body, %{}, membership), layered(body, off, membership))
+    end
+  end
+
+  test "a layer controls each invocation of a cached image without leaking to the next one" do
+    layer = %{"Type" => {:name, "OCG"}, "Name" => {:string, "Logo"}}
+    resources = %{"Properties" => %{"Layer" => ref(5)}, "XObject" => %{"Im" => ref(6)}}
+    objects = [{5, 0, {:value, layer}}, {6, 0, {:stream, @image, <<255, 0, 0>>}}]
+    catalog = %{"OCProperties" => %{"OCGs" => [ref(5)], "D" => %{"OFF" => [ref(5)]}}}
+    body = "10 0 0 10 0 0 cm /OC /Layer BDC /Im Do EMC 1 0 0 1 3 0 cm /Im Do"
+    a = document(body, resources, objects, catalog)
+    b = document(String.replace(body, "/Im Do EMC", "EMC"), resources, objects, catalog)
+    assert {:ok, %{complete?: true, changed?: false}} = Compare.compare(a, b)
+    c = document(body, resources, objects, put_in(catalog, ["OCProperties", "D"], %{}))
+
+    assert {:ok, %{complete?: true, changes: [%{type: :image, action: :added}]}} =
+             Compare.compare(a, c)
+  end
+
+  test "viewer-dependent rules retain only the affected pages for manual review" do
+    body = "/OC /Outer BDC 0 0 30 30 re f EMC"
+    rule = %{"Event" => {:name, "View"}, "Category" => [{:name, "Zoom"}], "OCGs" => [ref(5)]}
+    a = layered(body, %{})
+    b = layered(body, %{"AS" => [rule]})
+
+    assert {:ok,
+            %{
+              complete?: false,
+              warnings: [%{reason: :optional_content, page: 1, source: :revised}],
+              pdf: review
+            }} =
+             Compare.compare(a, b, include_pdf: true, pages: :changed, summary: false)
+
+    assert {:ok, text} = Text.extract(review)
+    assert text =~ "Side by side"
+    assert text =~ "Partial comparison"
+
+    for other <- [
+          Map.delete(rule, "OCGs"),
+          Map.put(rule, "Event", {:name, "Print"}),
+          Map.put(rule, "OCGs", [ref(6)])
+        ] do
+      assert {:ok, %{complete?: true, changed?: false}} =
+               Compare.compare(a, layered(body, %{"AS" => [other]}))
+    end
+  end
+
+  defp layered(body, config, membership \\ %{}) do
+    layer = %{"Type" => {:name, "OCG"}, "Name" => {:string, "Repeated name"}}
+    props = %{"OCGs" => [ref(5), ref(6)], "D" => config}
+
+    resources = %{
+      "Properties" => %{"Outer" => ref(5), "Inner" => ref(6), "Member" => ref(7)},
+      "Font" => %{"F" => %{"Subtype" => {:name, "Type1"}, "BaseFont" => {:name, "Helvetica"}}}
+    }
+
+    document(
+      body,
+      resources,
+      [
+        {5, 0, {:value, layer}},
+        {6, 0, {:value, layer}},
+        {7, 0, {:value, Map.put(membership, "Type", {:name, "OCMD"})}}
+      ],
+      %{"OCProperties" => props}
+    )
+  end
+
   test "nested form boxes clip repeated fills in page space and restore the caller" do
     render = fn edge ->
       form = %{
@@ -618,7 +890,7 @@ defmodule NativeElixirPdfUtilities.ComparisonArtworkTest do
     Artwork.extract(prepared, pages, opts)
   end
 
-  defp document(content, resources \\ %{}, objects \\ []) do
+  defp document(content, resources \\ %{}, objects \\ [], catalog \\ %{}) do
     page = %{
       "Type" => {:name, "Page"},
       "Parent" => ref(2),
@@ -628,7 +900,7 @@ defmodule NativeElixirPdfUtilities.ComparisonArtworkTest do
     }
 
     objects = [
-      {1, 0, {:value, %{"Type" => {:name, "Catalog"}, "Pages" => ref(2)}}},
+      {1, 0, {:value, Map.merge(%{"Type" => {:name, "Catalog"}, "Pages" => ref(2)}, catalog)}},
       {2, 0, {:value, %{"Type" => {:name, "Pages"}, "Kids" => [ref(3)], "Count" => 1}}},
       {3, 0, {:value, page}},
       {4, 0, {:stream, %{}, content}}
