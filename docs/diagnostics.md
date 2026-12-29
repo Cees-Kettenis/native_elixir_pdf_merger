@@ -34,13 +34,19 @@ end
 | `:line`, `:column`      | A position in the source input          | No              |
 
 Read optional fields with `Map.get/2`. Match reason atoms; message text may change.
-Operation labels can differ from function names, such as `:stamp_text` or `:read`.
+File input errors name the public operation, such as `:extract_file`,
+`:page_file`, `:compare_files` or `:render_file`. The source identifies the
+input path when a more specific location, such as an HTML snippet, is absent.
+Output installation errors use `:write` and the destination path.
+
+For a non-string input path, text extraction and HTML rendering return
+`:invalid_path`. PDF previews and comparisons return `:invalid_options`.
 
 ## Common failures
 
 | Reason                                                       | What to check                                                            |
 | ------------------------------------------------------------ | ------------------------------------------------------------------------ |
-| `:invalid_options`                                         | Option names, types, and accepted values in the task guide               |
+| `:invalid_options`                                         | Repeated option names, unsupported keys, types and values               |
 | `:invalid_html`, `:unsupported_html`, `:invalid_css`   | The source location and [supported HTML/CSS](html-to-pdf-compatibility.md) |
 | `:invalid_pdf_input`                                       | Whether the input is a complete, readable PDF                            |
 | `:encrypted_pdf`                                           | Pass a valid user or owner password with `password:`. Omitting it tries the empty user password.                   |

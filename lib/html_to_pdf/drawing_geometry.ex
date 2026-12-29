@@ -11,7 +11,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.DrawingGeometry do
   @css_pixel_points 0.75
   @raster_boundary_bias 0.0001
 
-  alias NativeElixirPdfUtilities.HtmlToPdf.PageGeometry
+  alias NativeElixirPdfUtilities.HtmlToPdf.{Font, PageGeometry}
 
   @doc "Returns the admitted glyph basis with selected synthetic oblique shear applied."
   @spec glyph_basis(map()) :: {number(), number(), number(), number()}
@@ -25,6 +25,45 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.DrawingGeometry do
 
       _ ->
         basis
+    end
+  end
+
+  @doc "Returns the resolved color for a rectangle's border edge, including transparent edges."
+  @spec border_side_color(map(), atom()) :: tuple() | nil
+  def border_side_color(box, side) do
+    case Map.get(box, :border_colors) do
+      %{^side => color} -> color
+      _ -> box.stroke_color
+    end
+  end
+
+  @doc "Returns the effective style for a border edge of a validated rectangle."
+  @spec border_side_style(map(), atom()) :: atom()
+  def border_side_style(box, side) do
+    case Map.get(box, :border_styles) do
+      %{^side => style} -> style
+      _ -> :solid
+    end
+  end
+
+  @doc "Selects the authored or synthesized stroke in the native glyph outline's point space."
+  @spec text_stroke(map()) :: {number(), tuple(), :round | :miter} | nil
+  def text_stroke(box) do
+    text_stroke(box, Font.used_size(Map.get(box, :font_face, %{}), box.font_size), 1)
+  end
+
+  @doc "Selects the stroke in the writer's scaled coordinates, preserving the printed font size."
+  @spec text_stroke(map(), number(), number()) :: {number(), tuple(), :round | :miter} | nil
+  def text_stroke(box, size, units_per_point) do
+    case box do
+      %{text_stroke_width: width, text_stroke_color: color} when width > 0 ->
+        {width * units_per_point, color, :round}
+
+      %{font_face: %{type: :embedded, synthesis: %{weight: true}}} ->
+        {size / 32, box.color, :miter}
+
+      _ ->
+        nil
     end
   end
 
@@ -117,11 +156,25 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.DrawingGeometry do
         _ ->
           case ink_rectangles([box]) do
             {:ok, bounds} ->
+              # Include the pen before transforming the source into its effect plane.
+              # PDF's default miter limit is ten times the stroke width.
+              padding =
+                case match?(%{type: :text}, box) && text_stroke(box) do
+                  {width, _, :round} -> width / 2
+                  {width, _, :miter} -> width * 5
+                  _ -> 0
+                end
+
               bounds =
                 Enum.flat_map(bounds, fn {left, bottom, right, top} ->
                   bounds =
                     transform_clip(
-                      %{x: left, y: bottom, width: right - left, height: top - bottom},
+                      %{
+                        x: left - padding,
+                        y: bottom - padding,
+                        width: right - left + 2 * padding,
+                        height: top - bottom + 2 * padding
+                      },
                       matrix
                     )
                     |> clip_bounds()

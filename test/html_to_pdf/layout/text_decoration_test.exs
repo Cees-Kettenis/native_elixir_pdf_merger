@@ -5,6 +5,33 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.TextDecorationTest do
   alias NativeElixirPdfUtilities.Validators.HtmlValidator
   alias NativeElixirPdfUtilities.Validators.CssTextDecorationValidator
 
+  test "patterned decoration edges survive PDF writing with sharp and blurred shadows" do
+    for line <- ["underline", "overline", "line-through"],
+        pattern <- ["dotted", "dashed"],
+        shadow <- ["none", "0 7pt blue", "0 7pt 1pt blue"] do
+      html =
+        "<p style='margin:8pt;font:18pt/26pt sans-serif;text-decoration:#{line} #{pattern} 1.5pt red;text-shadow:#{shadow}'>ABCDEF</p>"
+
+      assert {:ok, pdf} =
+               HtmlToPdf.render(html,
+                 page_size: {130, 60},
+                 margin: 0,
+                 compress_streams: false,
+                 system_font_discovery: false
+               )
+
+      assert pdf =~ if(pattern == "dotted", do: "] 0 d 1 J", else: "] 0 d 0 J")
+      assert {:ok, "ABCDEF"} = Text.extract(pdf, layout: false)
+
+      assert {:ok, %{data: pixels}} =
+               NativeElixirPdfUtilities.Render.page(pdf, 1, dpi: 144, format: :rgba)
+
+      colors = for <<r, g, b, _ <- pixels>>, r > g or b > g, do: if(r > b, do: :red, else: :blue)
+      assert :red in colors
+      assert :blue in colors == (shadow != "none")
+    end
+  end
+
   test "double line grammar and paint retain originating color across styled descendants" do
     assert {:ok, %{text_decoration_style: :double}} =
              HtmlValidator.parse_css_text_decoration(

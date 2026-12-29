@@ -5,6 +5,38 @@ defmodule NativeElixirPdfUtilities.HtmlToPdfLimitsTest do
   alias NativeElixirPdfUtilities.TestSupport.{PngFixture, ResourceBudget}
   alias NativeElixirPdfUtilities.Validators.HtmlValidator
 
+  test "the final PDF must fit both byte ceilings, including the cross-reference and trailer" do
+    limits = Limits.effective()
+    on_exit(fn -> Limits.install(limits) end)
+    pages = [%{size: {120, 60}, boxes: []}]
+    assert {:ok, pdf} = HtmlToPdf.PdfWriter.render(pages)
+    size = byte_size(pdf)
+
+    for key <- [:max_input_bytes, :max_output_bytes] do
+      Limits.install(Map.put(limits, key, size))
+      assert {:ok, ^pdf} = HtmlToPdf.PdfWriter.render(pages)
+
+      Limits.install(Map.put(limits, key, size - 1))
+
+      assert {:error, {:resource_limit_exceeded, diagnostic}} = HtmlToPdf.PdfWriter.render(pages)
+      assert diagnostic.stage == :writer
+      assert diagnostic.operation == :write_pdf
+      assert diagnostic.message =~ "requires #{size} bytes"
+      assert diagnostic.message =~ Atom.to_string(key)
+    end
+  end
+
+  test "page box precision respects the serialized PDF number budget" do
+    limits = Limits.effective()
+    on_exit(fn -> Limits.install(limits) end)
+    Limits.install(%{limits | max_numeric_token_bytes: 10})
+
+    assert {:error, {:resource_limit_exceeded, %{stage: :limits, message: message}}} =
+             HtmlToPdf.PdfWriter.render([%{size: {1.0e-12, 100}, boxes: []}])
+
+    assert message =~ "max_numeric_token_bytes"
+  end
+
   test "transformed overflow creates a counted sheet with that page's geometry and furniture" do
     limits = Limits.effective()
     on_exit(fn -> Limits.install(limits) end)

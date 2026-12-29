@@ -485,11 +485,15 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssEffectScene do
 
           paths = Enum.map_join(ink.glyphs, &"<path d=\"#{path(&1.commands)}\"/>")
 
+          # SVG's default fill then stroke order matches PDF text mode 2.
           stroke =
-            if Map.get(box, :text_stroke_width, 0) > 0,
-              do:
-                " stroke=\"#{color(Map.get(box, :text_stroke_color, box.color))}\" stroke-width=\"#{box.text_stroke_width}\" paint-order=\"stroke fill\"",
-              else: ""
+            case DrawingGeometry.text_stroke(box) do
+              nil ->
+                ""
+
+              {width, paint, join} ->
+                ~s( stroke="#{color(paint)}" stroke-width="#{width}" stroke-linejoin="#{join}" stroke-miterlimit="10")
+            end
 
           {:ok,
            clipped(
@@ -569,30 +573,9 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssEffectScene do
         fill = "<path d=\"#{path(commands)}\" fill=\"#{color(box.fill_color)}\"#{stroke}/>"
 
         borders =
-          if not marker and box.stroke_width > 0 and box.stroke_color != nil do
-            widths =
-              Map.get(
-                box,
-                :border_widths,
-                Map.new([:top, :right, :bottom, :left], &{&1, box.stroke_width})
-              )
-
-            Enum.map_join(widths, fn {side, w} ->
-              {x, y, width, h} =
-                case side do
-                  :top -> {box.x, box.y + box.height - w, box.width, w}
-                  :bottom -> {box.x, box.y, box.width, w}
-                  :left -> {box.x, box.y, w, box.height}
-                  :right -> {box.x + box.width - w, box.y, w, box.height}
-                end
-
-              paint = Map.get(Map.get(box, :border_colors, %{}), side, box.stroke_color)
-
-              "<rect x=\"#{x}\" y=\"#{y}\" width=\"#{width}\" height=\"#{h}\" fill=\"#{color(paint)}\"/>"
-            end)
-          else
-            ""
-          end
+          if not marker and WriterValidator.visible_border?(box),
+            do: solid_border(box, height),
+            else: ""
 
         {:ok, clipped(fill <> borders, Map.get(box, :clip))}
 
@@ -616,6 +599,52 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssEffectScene do
           "filter #{inspect(Map.get(box, :type))}"
         )
     end
+  end
+
+  # Paint the same outer and inner contours as the vector writer. A single
+  # even-odd ring keeps translucent corners from receiving two coats of ink.
+  defp solid_border(box, height) do
+    geometry = WriterValidator.prepare_curved_border_paint(box, height)
+    scale = geometry.canvas.point_scale * geometry.canvas.css_scale
+
+    ring =
+      [geometry.outer, geometry.inner]
+      |> Enum.filter(&(&1.width > 0 and &1.height > 0))
+      |> Enum.map_join(" ", fn contour ->
+        DrawingGeometry.elliptical_rect_commands(
+          contour.x,
+          contour.y,
+          contour.width,
+          contour.height,
+          contour.radii,
+          4
+        )
+        |> path()
+      end)
+
+    colors =
+      Map.new(geometry.widths, fn {side, width} ->
+        style = DrawingGeometry.border_side_style(box, side)
+        paint = DrawingGeometry.border_side_color(box, side)
+        {side, if(width > 0 and style not in [:none, :hidden], do: paint)}
+      end)
+
+    paint = fn ink -> ~s(<path d="#{ring}" fill="#{color(ink)}" fill-rule="evenodd"/>) end
+
+    artwork =
+      case Enum.uniq(Map.values(colors)) do
+        [ink] ->
+          paint.(ink)
+
+        _ ->
+          for {side, ink} <- colors, ink != nil, into: "" do
+            [{x, y} | points] = geometry.sides[side]
+            commands = [{0, [x, y]}] ++ Enum.map(points, &{1, Tuple.to_list(&1)}) ++ [{4, []}]
+            clipped(paint.(ink), %{path_commands: commands})
+          end
+      end
+
+    ~s|<g transform="translate(0 #{height}) scale(#{scale} #{-scale})">#{artwork}</g>|
   end
 
   defp image_source(image) do
@@ -771,9 +800,9 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssEffectScene do
             else: []
 
         %{type: :rect} ->
-          if Map.has_key?(box, :link_url) or Map.has_key?(box, :link_destination),
-            do: [%{box | fill_color: nil, stroke_color: nil, stroke_width: 0}],
-            else: []
+          # Rectangles only paint. The writer takes annotations from text,
+          # images and explicit link regions, never from border artwork.
+          []
 
         _ ->
           [box]

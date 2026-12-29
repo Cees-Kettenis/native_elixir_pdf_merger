@@ -41,6 +41,15 @@ defmodule NativeElixirPdfUtilities.Validators.WriterValidator do
     end
   end
 
+  @doc "Checks the cumulative PDF size before serializing each object and the complete document."
+  @spec check_output_size(non_neg_integer()) :: :ok
+  def check_output_size(bytes) do
+    case PdfValidator.validate_output_size(bytes, :writer, module: __MODULE__) do
+      :ok -> :ok
+      {:error, _} = error -> throw({:render_resource_limit, error})
+    end
+  end
+
   @doc "Admits contiguous generated objects, including the free object-zero entry."
   @spec reserve_object_capacity(pos_integer()) :: :ok
   def reserve_object_capacity(size) do
@@ -811,8 +820,8 @@ defmodule NativeElixirPdfUtilities.Validators.WriterValidator do
   defp prepare_pages(pages, opts, kind) do
     case {pages, opts} do
       {pages, opts} when is_list(pages) and is_list(opts) ->
-        case Keyword.keyword?(opts) do
-          true ->
+        case HtmlValidator.validate_writer_option_keys(opts) do
+          :ok ->
             with :ok <- HtmlValidator.validate_pdf_output_options(opts),
                  {:ok, pdf_version} <- PdfVersionValidator.target(opts),
                  :ok <-
@@ -865,14 +874,8 @@ defmodule NativeElixirPdfUtilities.Validators.WriterValidator do
                 )
             end
 
-          false ->
-            Diagnostics.error(
-              :pdf,
-              :invalid_pdf_input,
-              "PDF writer options must be a keyword list",
-              operation: :write_pdf,
-              module: __MODULE__
-            )
+          error ->
+            error
         end
 
       _ ->
@@ -1241,29 +1244,12 @@ defmodule NativeElixirPdfUtilities.Validators.WriterValidator do
   @doc false
   @spec visible_border?(map()) :: boolean()
   def visible_border?(box) do
-    border_widths =
-      Map.get(box, :border_widths, %{
-        top: box.stroke_width,
-        right: box.stroke_width,
-        bottom: box.stroke_width,
-        left: box.stroke_width
-      })
+    widths = PageGeometry.border_widths(box)
 
     Enum.any?([:top, :right, :bottom, :left], fn side ->
-      border_style =
-        case Map.get(box, :border_styles) do
-          %{^side => style} -> style
-          _ -> :solid
-        end
-
-      border_color =
-        case Map.get(box, :border_colors) do
-          %{^side => color} -> color
-          _ -> box.stroke_color
-        end
-
-      Map.fetch!(border_widths, side) > 0 and border_style not in [:none, :hidden] and
-        not is_nil(border_color)
+      Map.fetch!(widths, side) > 0 and
+        DrawingGeometry.border_side_style(box, side) not in [:none, :hidden] and
+        not is_nil(DrawingGeometry.border_side_color(box, side))
     end)
   end
 
@@ -1609,12 +1595,7 @@ defmodule NativeElixirPdfUtilities.Validators.WriterValidator do
 
           box =
             if Map.get(box, :type) == :rect and Map.get(box, :border_widths) == nil do
-              Map.put(box, :border_widths, %{
-                top: box.stroke_width,
-                right: box.stroke_width,
-                bottom: box.stroke_width,
-                left: box.stroke_width
-              })
+              Map.put(box, :border_widths, PageGeometry.border_widths(box))
             else
               box
             end

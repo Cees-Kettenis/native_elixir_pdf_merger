@@ -1,7 +1,7 @@
 defmodule NativeElixirPdfUtilities.FileReaderTest do
   use ExUnit.Case, async: false
 
-  alias NativeElixirPdfUtilities.{FileReader, HtmlToPdf, Limits, Text}
+  alias NativeElixirPdfUtilities.{Compare, FileReader, HtmlToPdf, Limits, Render, Text}
   alias NativeElixirPdfUtilities.HtmlToPdf.{AssetLoader, Style}
   alias NativeElixirPdfUtilities.Validators.{FileValidator, HtmlValidator}
 
@@ -212,6 +212,54 @@ defmodule NativeElixirPdfUtilities.FileReaderTest do
                base_url: root,
                asset_resolver: fn _ -> {:ok, "approved"} end
              )
+  end
+
+  test "document operations identify the input path after a successful read", %{root: root} do
+    path = Path.join(root, "input.pdf")
+    File.write!(path, "broken")
+
+    for {module, operation, args} <- [
+          {Text, :extract_file, [path]},
+          {Text, :extract_file_spans, [path]},
+          {Render, :page_file, [path, 1]},
+          {Compare, :compare_files, [path, path]}
+        ] do
+      assert {:error,
+              {:invalid_pdf_input,
+               %{
+                 reason: :invalid_pdf_input,
+                 operation: ^operation,
+                 module: ^module,
+                 source: ^path,
+                 stage: stage,
+                 message: message
+               }}} = apply(module, operation, args)
+
+      assert stage != :file and message != ""
+    end
+  end
+
+  test "document reads retain the filesystem failure and the calling operation", %{root: root} do
+    for {module, operation, args} <- [
+          {Text, :extract_file, [root]},
+          {Text, :extract_file_spans, [root]},
+          {Render, :page_file, [root, 1]},
+          {Compare, :compare_files, [root, root]},
+          {HtmlToPdf, :render_file, [root, Path.join(root, "out.pdf")]}
+        ] do
+      assert {:error,
+              {:invalid_document,
+               %{
+                 reason: :invalid_document,
+                 stage: :file,
+                 operation: ^operation,
+                 module: ^module,
+                 source: ^root,
+                 message: message
+               }}} = apply(module, operation, args)
+
+      assert message =~ "regular file"
+    end
   end
 
   test "HTML CSS and PDF entry points reject oversized files before parsing", %{root: root} do

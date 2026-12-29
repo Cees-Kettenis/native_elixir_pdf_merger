@@ -231,6 +231,13 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PageGeometry do
     end
   end
 
+  @doc "Resolves per-edge border widths or the rectangle's uniform stroke."
+  @spec border_widths(map()) :: map()
+  def border_widths(box) do
+    Map.get(box, :border_widths) ||
+      NativeElixirPdfUtilities.Validators.CssValueValidator.edges(box.stroke_width)
+  end
+
   @doc "Returns pixel-snapped outer, inner and center contours for validated per-edge curved CSS borders."
   @spec curved_border_geometry(map(), number()) :: map()
   def curved_border_geometry(box, page_height) do
@@ -245,12 +252,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PageGeometry do
     }
 
     widths =
-      Map.get(box, :border_widths, %{
-        top: box.stroke_width,
-        right: box.stroke_width,
-        bottom: box.stroke_width,
-        left: box.stroke_width
-      })
+      border_widths(box)
       |> Map.new(fn {side, extent} -> {side, extent / scale} end)
 
     insets = [

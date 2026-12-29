@@ -353,7 +353,7 @@ defmodule NativeElixirPdfUtilities.Validators.CssEffectsValidator do
 
   @doc "Admits a finite raster region using the shared numeric and decoded-image budgets."
   @spec region(map(), [map()], number(), list()) :: {:ok, map()} | {:error, {atom(), map()}}
-  def region(bounds, boxes, height, operations) do
+  def region(bounds, boxes, page_height, operations) do
     with {:ok, rectangles} <-
            NativeElixirPdfUtilities.HtmlToPdf.DrawingGeometry.placed_ink_rectangles(boxes) do
       {left, bottom, right, top} =
@@ -365,9 +365,13 @@ defmodule NativeElixirPdfUtilities.Validators.CssEffectsValidator do
           end
         )
 
+      # Include one sampling interval for interpolation around filtered
+      # edges. Unfiltered clip and mask planes stay on the CSS pixel grid.
+      step = if operations == [], do: 0.75, else: 0.75 / Limits.get(:svg_raster_scale)
+
       # Gaussian support is three standard deviations, a geometric expansion rather than a tunable limit.
       pad =
-        Enum.reduce(operations, 0.75, fn operation, pad ->
+        Enum.reduce(operations, step, fn operation, pad ->
           case operation do
             {"blur", n} -> pad + 3 * n
             {"drop-shadow", shadow} -> pad + 3 * shadow.blur + max(abs(shadow.x), abs(shadow.y))
@@ -375,20 +379,15 @@ defmodule NativeElixirPdfUtilities.Validators.CssEffectsValidator do
           end
         end)
 
-      left = min(left, bounds.x) - pad
-      right = max(right, bounds.x + bounds.width) + pad
-      bottom = min(bottom, bounds.top - bounds.height) - pad
-      top = max(top, bounds.top) + pad
-      values = [left, bottom, right, top, height, right - left, top - bottom]
+      left = floor((left - pad) / step) * step
+      bottom = floor((bottom - pad) / step) * step
+      # Round outwards to integral CSS dimensions before SVG scaling.
+      width = ceil((right + pad - left) / 0.75) * 0.75
+      height = ceil((top + pad - bottom) / 0.75) * 0.75
+      values = [left, bottom, left + width, bottom + height, page_height, width, height, 0]
 
-      with :ok <- WriterValidator.validate_pdf_geometry(values ++ [0]) do
-        {:ok,
-         %{
-           x: floor(left / 0.75) * 0.75,
-           y: floor(bottom / 0.75) * 0.75,
-           width: (ceil(right / 0.75) - floor(left / 0.75)) * 0.75,
-           height: (ceil(top / 0.75) - floor(bottom / 0.75)) * 0.75
-         }}
+      with :ok <- WriterValidator.validate_pdf_geometry(values) do
+        {:ok, %{x: left, y: bottom, width: width, height: height}}
       end
     end
   end

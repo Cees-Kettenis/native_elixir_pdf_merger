@@ -32,7 +32,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf do
   alias NativeElixirPdfUtilities.HtmlToPdf.PageGeometry
   alias NativeElixirPdfUtilities.HtmlToPdf.PdfWriter
   alias NativeElixirPdfUtilities.HtmlToPdf.Style
-  alias NativeElixirPdfUtilities.Diagnostics
+  alias NativeElixirPdfUtilities.{Diagnostics, FileReader, Operation}
   alias NativeElixirPdfUtilities.Pdf.OutlineDetector
   alias NativeElixirPdfUtilities.Validators.FontValidator
   alias NativeElixirPdfUtilities.Validators.PrintMediaValidator
@@ -272,7 +272,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf do
   @spec render(String.t(), [render_option()]) ::
           {:ok, binary()} | {:error, detailed_error_reason()}
   def render(html, opts \\ []) do
-    NativeElixirPdfUtilities.Operation.run(__MODULE__, :render, fn ->
+    Operation.run(__MODULE__, :render, fn ->
       case HtmlValidator.with_render_budget(fn ->
              RenderCache.with_stylesheets(fn ->
                FontValidator.with_budget(fn -> do_render(html, opts) end)
@@ -312,84 +312,57 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf do
   def render_file(input_path, output_path, opts \\ []) do
     result =
       NativeElixirPdfUtilities.AtomicFile.replace(output_path, fn prepare_output ->
-        NativeElixirPdfUtilities.Operation.run(__MODULE__, :render_file, fn ->
+        Operation.run_with_context(__MODULE__, :render_file, fn ->
           with {:ok, _paths} <- HtmlValidator.validate_paths(input_path, output_path),
-               {:ok, html} <-
-                 NativeElixirPdfUtilities.FileReader.read(
-                   input_path,
-                   NativeElixirPdfUtilities.Limits.get(:max_input_bytes)
-                 ),
-               {:ok, bytes} <- render(html, opts) do
-            with {:ok, staged} <- prepare_output.() do
-              File.write(staged, bytes, [:exclusive])
-            end
-          else
-            {:error, {:invalid_path, diagnostic}} ->
-              {:error,
-               {:invalid_path,
-                Diagnostics.with_context(diagnostic, operation: :render_file, module: __MODULE__)}}
-
-            {:error, {reason, diagnostic}} ->
-              {:error,
-               {reason,
-                Diagnostics.with_context(diagnostic,
-                  operation: :render_file,
-                  module: __MODULE__,
-                  source: input_path
-                )}}
-
-            {:error, reason} ->
-              file_error(reason, :read, input_path)
+               {:ok, html} <- FileReader.read_input(input_path),
+               {:ok, bytes} <- render(html, opts),
+               {:ok, staged} <- prepare_output.() do
+            File.write(staged, bytes, [:exclusive])
           end
         end)
       end)
 
     case result do
-      {:error, reason} when is_atom(reason) -> file_error(reason, :write, output_path)
-      result -> result
+      {:error, reason} when is_atom(reason) ->
+        Diagnostics.error(:file, reason, "file write failed: #{reason}",
+          operation: :write,
+          module: __MODULE__,
+          source: output_path
+        )
+
+      result ->
+        Diagnostics.with_source(result, input_path)
     end
   end
 
   defp do_render(html, opts) do
-    NativeElixirPdfUtilities.Validators.HtmlRecoveryValidator.with_render_options(opts, fn ->
-      font_options = Font.normalize_options(opts)
+    with {:ok, opts} <- HtmlValidator.prepare_render_request(html, opts) do
+      NativeElixirPdfUtilities.Validators.HtmlRecoveryValidator.with_render_options(opts, fn ->
+        image_budget = HtmlValidator.new_image_budget()
 
-      case HtmlValidator.validate_render_request(html, opts, font_options) do
-        :ok ->
-          {:ok, opts} = font_options
-          image_budget = HtmlValidator.new_image_budget()
-
-          ResourceContext.run(
-            ResourceValidator.renderer_context_options(opts),
-            image_budget,
-            fn _context ->
-              NativeElixirPdfUtilities.HtmlToPdf.ReadingFlow.with_document(fn ->
-                with {:ok, encryption} <-
-                       NativeElixirPdfUtilities.Validators.ProtectionValidator.output_options(
-                         opts[:encryption]
-                       ),
-                     {:ok, prepared} <-
-                       NativeElixirPdfUtilities.Validators.TemplateExecutionValidator.prepare_source(
-                         html,
-                         opts,
-                         image_budget
-                       ),
-                     {:ok, pdf_binary} <- PdfWriter.render(prepared.pages, prepared.options),
-                     {:ok, pdf_binary} <-
-                       NativeElixirPdfUtilities.Pdf.ProtectionWriter.write(
-                         pdf_binary,
-                         if(encryption, do: {:new, encryption})
-                       ) do
-                  {:ok, pdf_binary}
-                end
-              end)
-            end
-          )
-
-        {:error, {_reason, _diagnostic}} = error ->
-          error
-      end
-    end)
+        ResourceContext.run(
+          ResourceValidator.renderer_context_options(opts),
+          image_budget,
+          fn _context ->
+            NativeElixirPdfUtilities.HtmlToPdf.ReadingFlow.with_document(fn ->
+              # Reject invalid protection settings before preparing any caller resources.
+              with {:ok, _} <-
+                     NativeElixirPdfUtilities.Validators.ProtectionValidator.output_options(
+                       opts[:encryption]
+                     ),
+                   {:ok, prepared} <-
+                     NativeElixirPdfUtilities.Validators.TemplateExecutionValidator.prepare_source(
+                       html,
+                       opts,
+                       image_budget
+                     ) do
+                PdfWriter.write_pages(prepared.pages, prepared.options)
+              end
+            end)
+          end
+        )
+      end)
+    end
   end
 
   @doc false
@@ -511,13 +484,5 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf do
       reason ->
         "layout failed: #{reason}"
     end
-  end
-
-  defp file_error(reason, operation, source) do
-    Diagnostics.error(:file, reason, "file #{operation} failed: #{reason}",
-      operation: operation,
-      module: __MODULE__,
-      source: source
-    )
   end
 end

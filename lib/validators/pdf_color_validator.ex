@@ -5,6 +5,7 @@ defmodule NativeElixirPdfUtilities.Validators.PdfColorValidator do
   alias NativeElixirPdfUtilities.Pdf.{InfoCodec, ObjectMapping, Reader}
 
   alias NativeElixirPdfUtilities.Validators.{
+    CollectionValidator,
     IccProfileValidator,
     PdfValidator,
     PdfVersionValidator,
@@ -78,9 +79,13 @@ defmodule NativeElixirPdfUtilities.Validators.PdfColorValidator do
   end
 
   defp authored_intent(intent) do
-    intent = if Keyword.keyword?(intent), do: Map.new(intent), else: intent
-
     case intent do
+      options when is_list(options) ->
+        case CollectionValidator.options(options, @intent_keys) do
+          {:ok, supplied} -> authored_intent(supplied)
+          _ -> authored_error("output intent must use unique supported keys")
+        end
+
       %{icc_profile: bytes, subtype: subtype, output_condition_identifier: identifier}
       when is_binary(bytes) ->
         subtype = if is_atom(subtype), do: Atom.to_string(subtype), else: subtype

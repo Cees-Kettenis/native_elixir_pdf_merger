@@ -24,6 +24,44 @@ defmodule NativeElixirPdfUtilities.DocumentProtectionTest do
   @note %{type: :text, contents: "Review", rect: [10, 10, 28, 28]}
   @form ~s(<div><input name="editable" value="Open"><input name="locked" value="Fixed"></div>)
 
+  test "writing prepared pages applies document protection after the final page is built" do
+    alias HtmlToPdf.{HtmlParser, Layout, Pagination, PdfWriter, Style}
+
+    assert {:ok, dom} = HtmlParser.parse_detailed("<p>Prepared record</p>")
+    assert {:ok, tree} = Style.compute_detailed(dom, system_font_discovery: false)
+    assert {:ok, layout} = Layout.layout(tree)
+    assert {:ok, pages} = Pagination.paginate(layout)
+
+    for target <- [1, 2] do
+      assert {:ok, pdf} = PdfWriter.render(pages, pdf_version: target, encryption: @encryption)
+      assert {:ok, true} = Info.encrypted?(pdf)
+      assert {:error, {:encrypted_pdf, %{stage: :encryption}}} = Text.extract(pdf)
+      assert {:ok, "Prepared record"} = Text.extract(pdf, password: "reader")
+    end
+
+    assert {:error, {:invalid_options, diagnostic}} =
+             PdfWriter.render(pages, encryption: [user_password: "private"])
+
+    refute inspect(diagnostic) =~ "private"
+    assert diagnostic.operation == :write_pdf
+
+    invalid = %{
+      owner_password: "private",
+      user_password: "reader",
+      encrypt_metadata: true,
+      permissions: [:print],
+      extra: true
+    }
+
+    assert {:error, {:invalid_options, %{stage: :encryption} = error}} =
+             HtmlToPdf.render("<p>Record</p>", encryption: invalid)
+
+    refute inspect(error) =~ "private"
+    assert {:ok, plain} = PdfWriter.render(pages)
+    assert {:ok, false} = Info.encrypted?(plain)
+    assert {:ok, "Prepared record"} = Text.extract(plain)
+  end
+
   test "reads independently encrypted strings and streams with both password roles" do
     for {name, version} <- [
           {"rc4-r2", "1.4"},
@@ -418,6 +456,23 @@ defmodule NativeElixirPdfUtilities.DocumentProtectionTest do
              Annotations.add(invalid_transform, 1, @note)
 
     assert message =~ "could not be established"
+  end
+
+  test "signed field names respect the decoded text budget before checking permissions" do
+    lock = %{"Action" => {:name, "Include"}, "Fields" => [string("locked")]}
+    assert {:ok, context} = Reader.read_validated(certified(3, lock))
+    limits = Limits.effective()
+    on_exit(fn -> Limits.install(limits) end)
+    Limits.install(%{limits | max_decoded_bytes: 5})
+
+    assert {:error, {:resource_limit_exceeded, diagnostic}} =
+             ModificationValidator.revision(
+               Map.put(context, :protection_edit, :annotate),
+               [],
+               {1, 7}
+             )
+
+    assert diagnostic.message =~ "max_decoded_bytes"
   end
 
   test "bounds validation of the original signed revision" do

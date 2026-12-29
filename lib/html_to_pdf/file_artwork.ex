@@ -38,7 +38,6 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.FileArtwork do
       fill_color: {239 / 255, 239 / 255, 239 / 255, alpha},
       stroke_width: 0.75,
       stroke_color: stroke,
-      border_widths: %{top: 1.5, right: 1.5, bottom: 1.5, left: 1.5},
       border_styles: %{top: :solid, right: :solid, bottom: :solid, left: :solid},
       border_colors: %{top: stroke, right: stroke, bottom: stroke, left: stroke},
       snap_to_css_pixel_grid: true,

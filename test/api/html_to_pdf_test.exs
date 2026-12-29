@@ -3958,7 +3958,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdfTest do
              %{
                stage: :file,
                reason: :enoent,
-               operation: :read,
+               operation: :render_file,
                module: NativeElixirPdfUtilities.HtmlToPdf,
                source: ^missing_input,
                message: "file read failed: enoent"
@@ -4619,7 +4619,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdfTest do
     assert HtmlToPdf.render_file(input_path, output_path) == :ok
     assert_pdf_text(File.read!(output_path), "Hello")
 
-    assert {:error, {:enoent, %{stage: :file, reason: :enoent, operation: :read}}} =
+    assert {:error, {:enoent, %{stage: :file, reason: :enoent, operation: :render_file}}} =
              HtmlToPdf.render_file(input_path <> ".missing", output_path)
 
     assert {:error,
@@ -4642,7 +4642,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdfTest do
              %{
                stage: :html,
                reason: :unsupported_html,
-               operation: :render,
+               operation: :render_file,
                module: NativeElixirPdfUtilities.HtmlToPdf,
                source: "<video>",
                message: ~s(line 1: HTML tag "<video>" is unsupported)

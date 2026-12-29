@@ -447,6 +447,93 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssEffectContractTest do
     end)
   end
 
+  test "filtered rounded borders follow both curves and paint translucent corners once" do
+    box = %{
+      type: :rect,
+      x: 0.0,
+      y: 0.0,
+      width: 36.0,
+      height: 27.0,
+      fill_color: nil,
+      stroke_color: {1, 0, 0, 0.5},
+      stroke_width: 3.0,
+      border_radius: 9.0
+    }
+
+    # At two samples per CSS pixel the corners are quarter circles of
+    # radius 24px and 16px, both centered at (24,24).
+    bounds = %{x: 0, top: 27, width: 36, height: 27}
+
+    assert {:ok, %{x: -0.375, y: -0.375, width: 36.75, height: 27.75}} =
+             CssEffectsValidator.region(bounds, [box], 27, [{"brightness", 1.0}])
+
+    rounded = filtered_image(box)
+    assert {rounded.width_px, rounded.height_px} == {96, 72}
+    assert sample(rounded, 4, 4) == {<<0, 0, 0>>, 0}
+    assert sample(rounded, 10, 10) == {<<255, 0, 0>>, 128}
+    assert sample(rounded, 18, 18) == {<<0, 0, 0>>, 0}
+    assert sample(rounded, 48, 2) == {<<255, 0, 0>>, 128}
+    square = filtered_image(%{box | border_radius: 0.0})
+    assert sample(square, 4, 4) == {<<255, 0, 0>>, 128}
+
+    colors = %{top: {0, 0, 1}, right: {0, 1, 0}, bottom: nil, left: {1, 0, 0}}
+    sides = filtered_image(Map.put(box, :border_colors, colors))
+    assert sample(sides, 48, 2) == {<<0, 0, 255>>, 255}
+    assert sample(sides, 89, 36) == {<<0, 255, 0>>, 255}
+    assert sample(sides, 48, 68) == {<<0, 0, 0>>, 0}
+    assert sample(sides, 2, 36) == {<<255, 0, 0>>, 255}
+  end
+
+  test "the filtered glyph stroke covers its fill with round joins and independent alpha",
+       %{style: style} do
+    text = %{
+      type: :text,
+      x: 2.0,
+      y: 8.0,
+      width: 34.0,
+      text: "H",
+      font: "DejaVu Sans",
+      font_face: style.font_face,
+      font_size: 24.0,
+      color: {1, 0, 0}
+    }
+
+    NativeElixirPdfUtilities.Validators.FontValidator.with_budget(fn ->
+      stroked = Map.merge(text, %{text_stroke_width: 2.0, text_stroke_color: {0, 0, 1, 0.5}})
+      assert {:ok, [{l, b, r, t}]} = DrawingGeometry.placed_ink_rectangles([text])
+      assert {:ok, [bounds]} = DrawingGeometry.placed_ink_rectangles([stroked])
+      assert bounds == {l - 1, b - 1, r + 1, t + 1}
+
+      # The left stem begins at x=11.6px. Its inner edge must be purple,
+      # the outside edge translucent blue and the miter corner empty.
+      image = filtered_image(stroked)
+      assert sample(image, 12, 19) == {<<127, 0, 128>>, 255}
+      assert sample(image, 9, 19) == {<<0, 0, 255>>, 128}
+      assert sample(image, 9, 1) == {<<0, 0, 0>>, 0}
+
+      bold = %{text | font_face: Map.put(text.font_face, :synthesis, %{weight: true, shear: 0})}
+      assert {:ok, [{left, _, right, _}]} = DrawingGeometry.placed_ink_rectangles([bold])
+      assert left < l and right > r
+      assert sample(filtered_image(text), 11, 19) == {<<255, 0, 0>>, 128}
+      assert sample(filtered_image(bold), 11, 19) == {<<255, 0, 0>>, 255}
+    end)
+  end
+
+  defp filtered_image(box) do
+    region = %{x: 0.0, y: 0.0, width: 36.0, height: 27.0}
+    effect = %{definitions: "", color: {0, 0, 0}}
+
+    assert {:ok, %{image: image}} =
+             CssEffectScene.render([box], region, [{"brightness", 1.0}], effect, {36, 27})
+
+    image
+  end
+
+  defp sample(image, x, y) do
+    offset = image.width_px * y + x
+    {binary_part(image.data, offset * 3, 3), :binary.at(image.alpha_data, offset)}
+  end
+
   test "filtered marker, wave and nested rounded clips keep nonempty paint" do
     rectangle = %{
       type: :rect,
@@ -856,6 +943,32 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssEffectContractTest do
 
     assert marker in output
     assert Enum.any?(output, &(Map.get(&1, :type) == :image))
+
+    # Native annotations survive filtering, while a decorated rectangle
+    # cannot repaint its per-edge colors over the composited raster.
+    link = %{
+      type: :link_region,
+      x: 1,
+      y: 1,
+      width: 9,
+      height: 9,
+      link_url: "https://example.org/"
+    }
+
+    border =
+      Map.merge(rectangle, %{
+        link_url: link.link_url,
+        border_widths: %{top: 1, right: 1, bottom: 1, left: 1},
+        border_colors: %{top: {1, 0, 0}, right: nil, bottom: nil, left: nil}
+      })
+
+    linked = %{size: {30, 30}, boxes: [%{group | boxes: [border, link]}]}
+
+    assert {:ok, [%{boxes: [%{boxes: [%{type: :image}, ^link]}]}]} =
+             CssEffectScene.prepare([linked], [])
+
+    assert {:ok, linked_pdf} = PdfWriter.render([linked])
+    assert linked_pdf =~ "/Subtype /Link"
 
     assert {:ok, used} =
              CssTransformValidator.apply(

@@ -27,9 +27,9 @@ The maximum timeout and memory-check interval is 4,294,967,295 ms.
 
 High-level operations run in disposable workers. Nested work shares one
 deadline and memory allowance. Form-value helpers use the same cap, checked
-per helper. A direct `HtmlToPdf.PdfWriter.render/2` call writes noninteractive
-pages in the caller with byte and work limits. Interactive readback starts a
-worker with the shared budget.
+per helper. A direct `HtmlToPdf.PdfWriter.render/2` call writes pages in the
+caller with byte and work limits. Interactive readback and output encryption
+use workers that share the same budget.
 
 `HtmlToPdf.render_file/3` stages output within the allowance and installs it by
 rename. A timeout before installation leaves the previous file intact. The

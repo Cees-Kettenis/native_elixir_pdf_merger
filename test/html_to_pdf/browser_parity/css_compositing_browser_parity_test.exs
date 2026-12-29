@@ -5,7 +5,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssCompositingBrowserParityTest do
 
   test "HTML compositing applies group alpha, nested blending and isolation" do
     # The existing painting sheet has no room for these overlapping scenes.
-    # All forty effect/transform scenes share one new reference instead of
+    # All effect/transform scenes share one reference instead of
     # adding an independent browser capture for each property.
     # The 72 DPI filter and perspective crops sample different raster grids.
     # Keep those edges local to each scene.
@@ -60,7 +60,11 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssCompositingBrowserParityTest do
           circle_path: {10, 1486, 112, 82},
           inset_path: {148, 1486, 112, 82},
           referenced_filter: {286, 1486, 112, 82},
-          colored_control_opacity: {12, 1608, 102, 72}
+          colored_control_opacity: {12, 1608, 102, 72},
+          # Filter Effects 1 (2018-12-18), brightness(1) preserves source artwork.
+          # The prefixed text stroke follows Chromium's legacy painting behavior.
+          filtered_border: {150, 1608, 102, 72},
+          filtered_stroke: {288, 1608, 102, 72}
         ],
         region_thresholds:
           for {limit, names} <- [
@@ -68,7 +72,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssCompositingBrowserParityTest do
                  ~w(overlap nested multiply isolated transformed inline background layers field individual content_reference static_inline_offsets path_start path_middle path_end path_tangent local_path ray closed_path offset_order circle_path inset_path)a},
                 {0.02, ~w(alpha_mask luminance_mask backface colored_control_opacity)a},
                 {0.04,
-                 ~w(color_filter circle_clip polygon_clip path_hole mask_exclusion backdrop referenced_filter)a},
+                 ~w(color_filter circle_clip polygon_clip path_hole mask_exclusion backdrop referenced_filter filtered_border filtered_stroke)a},
                 {0.07,
                  ~w(blur drop_shadow perspective_function perspective_ancestor intersections flattened opacity_flattening)a}
               ],
@@ -91,6 +95,18 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssCompositingBrowserParityTest do
         PdfVisualCompare.read_ppm!(
           Paths.project("tmp/browser_parity/css_compositing/#{source}-1.ppm")
         )
+
+      # Check both painters independently. The rounded edge leaves the extreme
+      # corner white, while the centered blue stroke covers the thin red stems.
+      pixel = fn x, y -> binary_part(picture.pixels, (y * picture.width + x) * 3, 3) end
+      assert pixel.(151, 1609) == <<255, 255, 255>>
+      assert <<gray, gray, gray>> = pixel.(180, 1609)
+      assert abs(gray - 128) <= 3
+
+      blue_ink =
+        for x <- 288..316, y <- 1608..1638, <<r, _, b>> = pixel.(x, y), b > r + 100, do: b
+
+      assert length(blue_ink) > 100
 
       blue =
         for y <- 1608..1631,

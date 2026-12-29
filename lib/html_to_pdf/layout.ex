@@ -17974,11 +17974,14 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Layout do
                   border_colors: edges(nil)
               }
             else
+              paint_width = if border_visible?, do: @css_pixel_points, else: 0.0
+
               %{
                 rect
                 | border_radius: 1.875,
                   fill_color: {239 / 255, 239 / 255, 239 / 255},
-                  stroke_width: if(border_visible?, do: @css_pixel_points, else: 0.0),
+                  stroke_width: paint_width,
+                  border_widths: edges(paint_width),
                   stroke_color: color,
                   border_colors: edges(color)
               }
@@ -18010,6 +18013,9 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Layout do
                 do: {133 / 255, 133 / 255, 133 / 255, alpha},
                 else: {118 / 255, 118 / 255, 118 / 255, alpha}
 
+            # Native paint replaces the CSS layout border on all four sides.
+            paint_width = if border_visible?, do: @css_pixel_points, else: 0.0
+
             %{
               rect
               | border_radius: 1.5 + @css_pixel_points / 2,
@@ -18031,7 +18037,8 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Layout do
                         else: nil
                       )
                   ),
-                stroke_width: if(border_visible?, do: @css_pixel_points, else: 0.0),
+                stroke_width: paint_width,
+                border_widths: edges(paint_width),
                 stroke_color: color,
                 border_colors: edges(color)
             }

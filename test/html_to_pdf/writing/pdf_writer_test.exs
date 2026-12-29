@@ -8,6 +8,31 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriterTest do
   alias NativeElixirPdfUtilities.HtmlToPdf.PageFurniture
   alias NativeElixirPdfUtilities.Text
 
+  test "page and form boxes keep narrow positive dimensions at PDF precision" do
+    alias NativeElixirPdfUtilities.{HtmlToPdf, Info, Pdf.Reader}
+
+    size = {0.00001, 100.12345678}
+    trim = {0, 0, 0.000009, 90.12345678}
+    page = %{size: size, trim_box: trim, boxes: []}
+
+    assert {:ok, pdf} = PdfWriter.render([page])
+    assert {:ok, %{pages: [parsed]}} = Reader.read_validated(pdf)
+    assert parsed.dictionary["TrimBox"] == Tuple.to_list(trim)
+    assert {:ok, html} = HtmlToPdf.render("<div></div>", page_size: size, margin: 0)
+
+    for output <- [pdf, html] do
+      assert {:ok, [dimensions]} = Info.page_sizes(output)
+      assert {dimensions.width, dimensions.height} == size
+    end
+
+    assert {:ok, objects, [_], _} = PdfWriter.appearance_objects([Map.delete(page, :trim_box)], 1)
+
+    assert Enum.any?(objects, fn
+             {_, _, {:stream, %{"BBox" => [0, 0, w, h]}, _}} -> {w, h} == size
+             _ -> false
+           end)
+  end
+
   test "paint baseline offsets share bounded admission for text and images" do
     text = %{
       type: :text,
