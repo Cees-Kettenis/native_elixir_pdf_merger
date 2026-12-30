@@ -2,6 +2,7 @@ defmodule NativeElixirPdfUtilities.StampTest do
   use ExUnit.Case, async: false
 
   alias NativeElixirPdfUtilities.HtmlToPdf
+  alias NativeElixirPdfUtilities.HtmlToPdf.FontCache
   alias NativeElixirPdfUtilities.Info
   alias NativeElixirPdfUtilities.Limits
   alias NativeElixirPdfUtilities.Operation
@@ -90,6 +91,10 @@ defmodule NativeElixirPdfUtilities.StampTest do
   end
 
   test "generated stamps preserve limits during font selection, fitting and positioning" do
+    # Keep earlier tests' cache entries from evicting bundled faces between
+    # the warm-up, the measurement and the exact layout boundary checks.
+    reset_font_cache!()
+
     target =
       pdf([
         {1, "<< /Type /Catalog /Pages 2 0 R >>"},
@@ -137,6 +142,18 @@ defmodule NativeElixirPdfUtilities.StampTest do
 
       Limits.install(%{defaults | max_entries: entries, max_work: work})
       assert {^read_entries, ^entries, ^work} = Operation.run(__MODULE__, :measure_stamp, plan)
+
+      # The same work cap reaches layout only when font parsing is cached.
+      reset_font_cache!()
+      Limits.install(%{defaults | max_work: work - 1})
+
+      assert {:error,
+              {:resource_limit_exceeded,
+               %{stage: :limits, operation: ^operation, module: Stamp, message: message}}} =
+               stamp.()
+
+      assert message =~ "font character-map work exceeds max_work"
+
       Limits.install(defaults)
       assert {:ok, stamped} = stamp.()
       assert {:ok, 1} = Info.page_count(stamped)
@@ -1117,6 +1134,11 @@ defmodule NativeElixirPdfUtilities.StampTest do
              )
 
     assert empty_plan.placements == []
+  end
+
+  defp reset_font_cache! do
+    :ok = Supervisor.terminate_child(NativeElixirPdfUtilities.Supervisor, FontCache)
+    {:ok, _} = Supervisor.restart_child(NativeElixirPdfUtilities.Supervisor, FontCache)
   end
 
   defp document_pdf do
