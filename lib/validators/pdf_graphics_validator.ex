@@ -133,11 +133,12 @@ defmodule NativeElixirPdfUtilities.Validators.PdfGraphicsValidator do
     PdfValidator.charge_reader_budget(:max_work, map_size(attributes))
 
     Enum.reduce_while(attributes, {:ok, []}, fn {key, source}, {:ok, params} ->
-      with {:ok, value} <- Reader.resolve(document, source),
+      with {:ok, value} when not is_nil(value) <- Reader.resolve(document, source),
            true <- not is_number(value) or PdfValidator.valid_number?(value),
            {:ok, parameter} <- parameter(document, key, value, page) do
         {:cont, {:ok, [parameter | params]}}
       else
+        {:ok, nil} -> {:cont, {:ok, params}}
         false -> {:halt, invalid(page, "graphics state /#{key} exceeds max_numeric_magnitude")}
         error -> {:halt, error}
       end

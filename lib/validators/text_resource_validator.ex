@@ -345,6 +345,9 @@ defmodule NativeElixirPdfUtilities.Validators.TextResourceValidator do
 
         font_value ->
           case Reader.resolve(document, font_value) do
+            {:ok, nil} ->
+              {:ok, ext_graphics_state, nil, preparation_context}
+
             {:ok, [{:ref, _ref} = font_ref, size]} when is_number(size) ->
               with true <- PdfValidator.valid_number?(size),
                    {:ok, font_dictionary} <- Reader.dictionary(document, font_ref),

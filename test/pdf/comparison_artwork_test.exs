@@ -733,6 +733,77 @@ defmodule NativeElixirPdfUtilities.ComparisonArtworkTest do
     end
   end
 
+  test "null graphics state entries leave the current stroke, fill and blend unchanged" do
+    paint = "0.5 g 0 0 100 100 re f 1 0 0 rg 0 0 1 RG /Pen gs /G gs 10 10 80 80 re B"
+    pen = %{"LW" => 4, "LC" => 1, "LJ" => 2, "D" => [[8, 6], 1], "CA" => 0.5, "ca" => 0.75}
+
+    draw = fn initial, entries ->
+      document(paint, %{"ExtGState" => %{"Pen" => initial, "G" => entries}}, [
+        {5, 0, {:value, nil}}
+      ])
+    end
+
+    reference = draw.(pen, %{})
+    multiply = Map.put(pen, "BM", {:name, "Multiply"})
+    assert {:ok, pixels} = Render.page(reference, 1, format: :rgba)
+    assert {:ok, blended} = Render.page(draw.(multiply, %{}), 1, format: :rgba)
+    refute blended.data == pixels.data
+
+    for null <- [nil, ref(5)] do
+      entries = Map.new(~w(Type LW LC LJ ML ca CA D BM Font), &{&1, null})
+      pdf = draw.(pen, entries)
+      assert {:ok, ^pixels} = Render.page(pdf, 1, format: :rgba)
+      assert {:ok, ^blended} = Render.page(draw.(multiply, entries), 1, format: :rgba)
+
+      for mode <- [:strict, :visual] do
+        assert {:ok, %{changed?: false, complete?: true, warnings: []}} =
+                 Compare.compare(reference, pdf, mode: mode)
+      end
+
+      changed = draw.(pen, Map.put(entries, "LW", 1))
+      assert {:ok, %{changed?: true, complete?: true}} = Compare.compare(reference, changed)
+      assert {:ok, narrower} = Render.page(changed, 1, format: :rgba)
+      refute narrower.data == pixels.data
+    end
+  end
+
+  test "null graphics entries consume work and invalid references still fail resolution" do
+    alias NativeElixirPdfUtilities.TestSupport.ResourceBudget
+
+    alias NativeElixirPdfUtilities.Validators.{
+      PdfGraphicsValidator,
+      PdfValidator,
+      ResourceBudgetValidator
+    }
+
+    doc = %{objects: %{{5, 0} => %{value: nil}}}
+    attributes = %{"LW" => ref(5), "Type" => nil}
+    read = fn -> PdfGraphicsValidator.extended(doc, attributes, 1) end
+
+    assert {{:ok, []}, 3} =
+             ResourceBudget.measure(:max_work, fn ->
+               PdfValidator.with_reader_budget(read)
+             end)
+
+    assert {:error, {:resource_limit_exceeded, %{stage: :limits, message: message}}} =
+             PdfValidator.with_reader_budget(fn ->
+               remaining = ResourceBudgetValidator.remaining(:max_work)
+               :ok = ResourceBudgetValidator.reserve(:max_work, remaining - 2, :limits)
+               read.()
+             end)
+
+    assert message =~ "max_work" and message =~ "object 5 0"
+
+    pdf =
+      document("/G gs", %{"ExtGState" => %{"G" => %{"LW" => ref(5)}}}, [{5, 0, {:value, ref(5)}}])
+
+    for result <- [Render.page(pdf, 1), Compare.compare(pdf, document("q Q"))] do
+      assert {:error, {:invalid_pdf_input, diagnostic}} = result
+      assert diagnostic.stage == :resolution
+      assert diagnostic.message =~ "cycle"
+    end
+  end
+
   test "device spaces, aliases and saved colors match direct fill and stroke operators" do
     resources = %{"ColorSpace" => %{"Ink" => ref(5)}}
     objects = [{5, 0, {:value, {:name, "DeviceCMYK"}}}]
