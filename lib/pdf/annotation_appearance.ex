@@ -1,5 +1,6 @@
 defmodule NativeElixirPdfUtilities.Pdf.AnnotationAppearance do
   @moduledoc false
+  alias NativeElixirPdfUtilities.Validators.PdfValidator
 
   @doc false
   @spec normal(:text | :reply | :stamp | :highlight | :underline | :strikeout, map()) ::
@@ -138,8 +139,9 @@ defmodule NativeElixirPdfUtilities.Pdf.AnnotationAppearance do
   defp numbers(values), do: Enum.map_join(values, " ", &number/1)
 
   defp number(value) do
-    if is_integer(value),
-      do: Integer.to_string(value),
-      else: :erlang.float_to_binary(value, [:compact, decimals: 8])
+    case PdfValidator.encode_number(value) do
+      {:ok, encoded} -> encoded
+      {:error, _} = error -> PdfValidator.abort_reader_budget(error)
+    end
   end
 end

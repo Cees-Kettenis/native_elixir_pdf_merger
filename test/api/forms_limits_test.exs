@@ -205,6 +205,35 @@ defmodule NativeElixirPdfUtilities.FormsLimitsTest do
     assert diagnostic.operation == :update and diagnostic.message =~ "max_decoded_bytes"
   end
 
+  test "annotation geometry and generated appearance operands respect numeric token limits" do
+    alias NativeElixirPdfUtilities.Annotations
+
+    assert {:ok, blank} = HtmlToPdf.PdfWriter.render([%{size: {72, 72}, boxes: []}])
+    limits = Limits.effective()
+    Limits.install(%{limits | max_numeric_token_bytes: 12})
+    rect = [0, 0, 1.0e-9, 12]
+    stamp = %{type: :stamp, rect: rect, color: []}
+
+    # The 12-byte width fits, but an even narrower rectangle or the derived
+    # stroke and font size need longer decimal tokens.
+    assert {:ok, pdf} = Annotations.add(blank, 1, stamp)
+    assert {:ok, [%{reference: ref, rect: ^rect}]} = Annotations.list(pdf)
+
+    for {operation, result} <- [
+          {:add, Annotations.add(blank, 1, %{stamp | rect: [0, 0, 1.0e-10, 12]})},
+          {:add, Annotations.add(blank, 1, %{stamp | color: [0]})},
+          {:update, Annotations.update(pdf, ref, %{color: [0]})}
+        ] do
+      assert {:error, {:resource_limit_exceeded, diagnostic}} = result
+      assert diagnostic.module == Annotations and diagnostic.operation == operation
+      assert diagnostic.stage == :limits and diagnostic.message =~ "max_numeric_token_bytes"
+    end
+
+    Limits.install(limits)
+    assert {:ok, updated} = Annotations.update(pdf, ref, %{color: [0]})
+    assert {:ok, [%{color: [0], rect: ^rect}]} = Annotations.list(updated)
+  end
+
   test "annotation updates propagate appearance reference limits" do
     alias NativeElixirPdfUtilities.Annotations
     alias NativeElixirPdfUtilities.HtmlToPdf.PdfWriter

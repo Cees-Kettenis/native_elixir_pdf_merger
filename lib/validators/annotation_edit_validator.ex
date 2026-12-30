@@ -344,8 +344,10 @@ defmodule NativeElixirPdfUtilities.Validators.AnnotationEditValidator do
   end
 
   defp validate_fields(type, input) do
-    with {:ok, rect} <- rect(input[:rect]),
+    with {:ok, [left, bottom, right, top] = rect} <- rect(input[:rect]),
          {:ok, quads} <- quads(type, input[:quad_points], rect),
+         :ok <- PdfValidator.validate_geometry_numbers([right - left, top - bottom | rect]),
+         :ok <- PdfValidator.validate_geometry_numbers(quads || []),
          {:ok, color} <- color(Map.get(input, :color, default_color(type))),
          true <- Enum.all?([input[:contents], input[:author]], &valid_text?/1),
          {:ok, stamp} <- stamp(type, input[:name]) do

@@ -274,6 +274,35 @@ defmodule NativeElixirPdfUtilities.PageContentTest do
     end
   end
 
+  test "narrow annotation appearances retain positive stroke, text and markup dimensions" do
+    assert {:ok, blank} = HtmlToPdf.PdfWriter.render([%{size: {72, 72}, boxes: []}])
+    width = 1.0e-9
+    rect = [0, 0, width, 12]
+
+    for type <- [:text, :stamp, :highlight] do
+      assert {:ok, pdf} = Annotations.add(blank, 1, %{type: type, rect: rect})
+      assert {:ok, [%{reference: ref, rect: ^rect}]} = Annotations.list(pdf)
+      assert {:ok, opened} = Reader.read_validated(pdf)
+      assert {:ok, %{"AP" => %{"N" => normal}}} = Reader.dictionary(opened.document, ref)
+      assert {:ok, %{"BBox" => ^rect}} = Reader.dictionary(opened.document, normal)
+      assert {:ok, drawing} = Reader.decoded_stream(opened.document, normal)
+
+      case type do
+        :text ->
+          assert [_, stroke] = Regex.run(~r/([0-9.]+) w /, drawing)
+          assert String.to_float(stroke) == width * 0.04
+
+        :stamp ->
+          assert [_, size] = Regex.run(~r|/F1 ([0-9.]+) Tf|, drawing)
+          assert String.to_float(size) == width * 0.82 / (0.7 * byte_size("DRAFT"))
+
+        :highlight ->
+          assert [_, edge] = Regex.run(~r/([0-9.]+) 0 l /, drawing)
+          assert String.to_float(edge) == width
+      end
+    end
+  end
+
   @tag :tmp_dir
   test "authors and edits each supported annotation with visible normal appearances", %{
     tmp_dir: tmp
