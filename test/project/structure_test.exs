@@ -3,6 +3,34 @@ alias NativeElixirPdfUtilities.TestSupport.Paths
 defmodule NativeElixirPdfUtilities.ProjectStructureTest do
   use ExUnit.Case, async: true
 
+  test "file paths in the contributor testing guide resolve in a clean checkout" do
+    guide = File.read!(Paths.project("docs/contributing/testing.md"))
+
+    examples =
+      Regex.scan(~r/Paths\.(fixture|project)\("([^"]+)"\)/, guide, capture: :all_but_first)
+
+    assert examples != []
+
+    for [helper, path] <- examples do
+      file = if helper == "fixture", do: Paths.fixture(path), else: Paths.project(path)
+      assert File.regular?(file), "Missing example file: #{file}"
+    end
+  end
+
+  test "fixture manifests identify a local generator or a pinned script in the contributor guide" do
+    guide = File.read!(Paths.project("docs/contributing/scripts.md"))
+    pinned = Regex.scan(~r|/blob/[0-9a-f]{40}/(scripts/[^)]+)|, guide, capture: :all_but_first)
+
+    for file <- Path.wildcard(Paths.fixture("**/*.json")),
+        manifest = :json.decode(File.read!(file)),
+        is_map(manifest),
+        key <- ~w(generator rebuild_script),
+        "scripts/" <> _ = script <- [manifest[key]] do
+      assert File.regular?(Paths.project(script)) or [script] in pinned,
+             "#{file} references an undocumented generator: #{script}"
+    end
+  end
+
   test "source paths follow their declared module names" do
     mismatches =
       Paths.project("lib/**/*.ex")

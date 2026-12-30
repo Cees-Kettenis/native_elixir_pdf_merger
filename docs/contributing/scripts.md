@@ -13,8 +13,19 @@ and [testing](testing.md) for requirements. Paths below are relative to `scripts
 | `benchmarks/` | Focused rendering/image benchmarks |
 | `fixtures/` | Browser sheets and PNG/PDF cases |
 | `data/` | HTML entities, Unicode text tables and bidi, grapheme and line-break test vectors, CFF mappings and Brotli tables. The Unicode and Brotli source manifests pin the inputs. |
-| Historical generators | The [quotation exporter](https://github.com/Cees-Kettenis/native_elixir_pdf_utilities/blob/8c7ea9206657d1d887cc77c6633ab49ca0d4d075/scripts/data/quotation/generate.py) and [math token metrics exporter](https://github.com/Cees-Kettenis/native_elixir_pdf_utilities/blob/8c7ea9206657d1d887cc77c6633ab49ca0d4d075/scripts/data/math-token-metrics/generate.py) are available at their pinned revision. |
 | `examples/` | Documented HTML/PDF examples |
+
+## Historical generators
+
+Use the pinned scripts to reproduce these files. The generator paths in the
+fixture manifests are relative to that revision.
+
+| Output | Generator |
+| --- | --- |
+| Quotation data | [Quotation exporter](https://github.com/Cees-Kettenis/native_elixir_pdf_utilities/blob/8c7ea9206657d1d887cc77c6633ab49ca0d4d075/scripts/data/quotation/generate.py) |
+| Math token metrics | [Math token metrics exporter](https://github.com/Cees-Kettenis/native_elixir_pdf_utilities/blob/8c7ea9206657d1d887cc77c6633ab49ca0d4d075/scripts/data/math-token-metrics/generate.py) |
+| `source-metrics-water.json` and `.ttf` | [Water glyph fixture builder](https://github.com/Cees-Kettenis/native_elixir_pdf_utilities/blob/8c7ea9206657d1d887cc77c6633ab49ca0d4d075/scripts/fixtures/build-source-metrics-water-fixture.py) |
+| `math-token-italic-reference.json` | [MathML italic correction generator](https://github.com/Cees-Kettenis/native_elixir_pdf_utilities/blob/8c7ea9206657d1d887cc77c6633ab49ca0d4d075/scripts/fixtures/generate-mathml-token-reference.py) |
 
 ## Common commands
 

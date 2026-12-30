@@ -19,7 +19,7 @@ defmodule NativeElixirPdfUtilities.MixProject do
         paths: [Path.join(application_root, "ebin")]
       ],
       package: package(),
-      docs: docs(),
+      docs: &docs/0,
       aliases: aliases(),
       test_ignore_filters: [~r/test\/support\//],
       test_coverage: [summary: [threshold: 100]]
@@ -182,9 +182,22 @@ defmodule NativeElixirPdfUtilities.MixProject do
           NativeElixirPdfUtilities.Validators.WriterValidator
         ]
       ],
-      source_ref: "v1.4.0",
+      source_ref: docs_source_ref(),
       source_url: "https://github.com/Cees-Kettenis/native_elixir_pdf_utilities"
     ]
+  end
+
+  defp docs_source_ref do
+    tag = "v#{Mix.Project.config()[:version]}"
+
+    with true <- File.exists?(Path.join(__DIR__, ".git")),
+         git when is_binary(git) <- System.find_executable("git"),
+         {"", 0} <- System.cmd(git, ["tag", "--points-at", "HEAD", "--list", tag], cd: __DIR__),
+         {commit, 0} <- System.cmd(git, ["rev-parse", "HEAD"], cd: __DIR__) do
+      String.trim(commit)
+    else
+      _ -> tag
+    end
   end
 
   defp aliases do

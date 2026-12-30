@@ -93,8 +93,10 @@ MIX_ENV=dev mise exec -- mix deps.compile
 MIX_ENV=dev mise exec -- mix docs --warnings-as-errors
 ```
 
-Resolve documentation errors before publishing. Routine matrix and CI checks
-exclude documentation builds.
+Build release docs from the matching version tag. In an untagged checkout,
+source links point to the current commit. Without Git metadata, they use the
+package version tag. Resolve documentation errors before publishing. Routine
+matrix and CI checks exclude documentation builds.
 
 ## Browser parity
 
@@ -285,7 +287,7 @@ Use `TestSupport.Paths` for stable fixture lookup.
 ```elixir
 alias NativeElixirPdfUtilities.TestSupport.Paths
 
-html = File.read!(Paths.fixture("html_to_pdf/browser_parity/atomic_table_overflow.html"))
+html = File.read!(Paths.fixture("html_to_pdf/browser_parity/atomic_table_hidden_overflow.html"))
 font = Paths.project("priv/fonts/dejavu/DejaVuSans.ttf")
 ```
 
