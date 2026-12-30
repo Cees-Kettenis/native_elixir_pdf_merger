@@ -212,6 +212,8 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Font do
   candidates; `:weight`, `:style`, `:width` and `:unicode_range` are optional.
   Weight/width ranges use two-value strings or `:weight_range`/`:width_range` tuples.
   `:collection_index` selects a collection face, starting at zero.
+  `:system_font_discovery` must be a boolean and defaults to `true`. Set it to
+  `false` to limit resolution to configured and bundled fonts.
   """
   @spec load_registry(keyword()) ::
           {:ok, registry()}

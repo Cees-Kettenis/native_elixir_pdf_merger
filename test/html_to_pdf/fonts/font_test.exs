@@ -3,6 +3,7 @@ alias NativeElixirPdfUtilities.TestSupport.Paths
 defmodule NativeElixirPdfUtilities.HtmlToPdf.FontTest do
   use ExUnit.Case, async: true
 
+  alias NativeElixirPdfUtilities.HtmlToPdf
   alias NativeElixirPdfUtilities.HtmlToPdf.Font
   alias NativeElixirPdfUtilities.Limits
   alias NativeElixirPdfUtilities.Validators.FontValidator
@@ -167,7 +168,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.FontTest do
   end
 
   test "load_registry includes bundled fallback faces and discovers installed fonts on demand" do
-    assert {:ok, registry} = Font.load_registry([])
+    assert {:ok, %{system_font_discovery: true} = registry} = Font.load_registry([])
 
     assert Enum.map(registry.fallback, &{&1.family, &1.weight, &1.style}) == [
              {"DejaVu Sans", 400, :normal},
@@ -188,7 +189,8 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.FontTest do
     assert system_font.type == :embedded
     assert system_font.source == :system
 
-    assert {:ok, disabled_registry} = Font.load_registry(system_font_discovery: false)
+    assert {:ok, %{system_font_discovery: false} = disabled_registry} =
+             Font.load_registry(system_font_discovery: false)
 
     assert {:ok, ["sans-serif"], disabled_fallback} =
              Font.resolve("sans-serif", 400, :normal, disabled_registry)
@@ -196,11 +198,35 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.FontTest do
     assert disabled_fallback.family == "DejaVu Sans"
     assert disabled_fallback.source == :bundled
 
-    assert {:ok, ["A Font That Is Not Installed 123"], missing_fallback} =
-             Font.resolve("A Font That Is Not Installed 123", 400, :normal, registry)
+    assert {:ok, %{system_font_discovery: true} = enabled_registry} =
+             Font.load_registry(system_font_discovery: true)
 
-    assert missing_fallback.family == "DejaVu Sans"
-    assert missing_fallback.source == :bundled
+    for current <- [registry, enabled_registry, disabled_registry],
+        family <- ["DejaVu Sans", "A Font That Is Not Installed 123"] do
+      assert {:ok, [^family], face} = Font.resolve(family, 400, :normal, current)
+      assert face.family == "DejaVu Sans"
+      assert face.source == :bundled
+    end
+  end
+
+  test "invalid system font discovery fails during preparation with a public option diagnostic" do
+    for invalid <- [nil, "false"] do
+      opts = [system_font_discovery: invalid]
+      assert :error = Font.normalize_options(opts)
+      assert :error = Font.load_registry(opts)
+      assert {:error, {:invalid_options, diagnostic}} = HtmlToPdf.render("<p>Hello</p>", opts)
+      assert diagnostic.stage == :options
+      assert diagnostic.reason == :invalid_options
+      assert diagnostic.operation == :render
+      assert diagnostic.module == HtmlToPdf
+      assert diagnostic.message == "system_font_discovery must be true or false"
+    end
+  end
+
+  test "render embeds the bundled fallback for a missing family with discovery disabled" do
+    html = ~s(<p style="font-family: 'A Font That Is Not Installed 123'">Hello</p>)
+    assert {:ok, pdf} = HtmlToPdf.render(html, system_font_discovery: false)
+    assert pdf =~ ~r|/BaseFont /[A-Z]{6}\+DejaVuSans|
   end
 
   test "supports_text validates built-in and embedded glyph coverage" do

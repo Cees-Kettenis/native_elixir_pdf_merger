@@ -5,6 +5,7 @@ defmodule NativeElixirPdfUtilities.Validators.FontValidator do
   alias NativeElixirPdfUtilities.Limits
   alias NativeElixirPdfUtilities.Validators.MathFontValidator
   alias NativeElixirPdfUtilities.Validators.CssFontValidator
+  alias NativeElixirPdfUtilities.Validators.HtmlValidator
 
   @doc "Prepares the declared Unicode repertoire without changing the physical face's PDF character map."
   @spec prepare_face_coverage(map(), map()) :: {:ok, map()}
@@ -82,7 +83,9 @@ defmodule NativeElixirPdfUtilities.Validators.FontValidator do
   @spec prepare_options(term()) ::
           {:ok, keyword()} | :error | {:error, {atom(), Diagnostics.diagnostic()}}
   def prepare_options(opts) do
-    if Keyword.keyword?(opts) do
+    with true <- Keyword.keyword?(opts),
+         discovery = Keyword.get(opts, :system_font_discovery, true),
+         :ok <- HtmlValidator.validate_system_font_discovery(discovery) do
       with {:ok, fonts} <- prepare_configs(Keyword.get(opts, :fonts, [])) do
         case Keyword.fetch(opts, :default_font) do
           :error ->
@@ -95,7 +98,7 @@ defmodule NativeElixirPdfUtilities.Validators.FontValidator do
         end
       end
     else
-      :error
+      _ -> :error
     end
   catch
     {:font_resource_limit, error} -> error
@@ -354,10 +357,7 @@ defmodule NativeElixirPdfUtilities.Validators.FontValidator do
         true ->
           discovery = Keyword.get(opts, :system_font_discovery, true)
 
-          with :ok <-
-                 NativeElixirPdfUtilities.Validators.HtmlValidator.validate_system_font_discovery(
-                   discovery
-                 ),
+          with :ok <- HtmlValidator.validate_system_font_discovery(discovery),
                {:ok, faces} <- prepare_svg_image_fonts(fonts) do
             if faces == [] and discovery and needs_default? do
               with {:ok, registry} <-
