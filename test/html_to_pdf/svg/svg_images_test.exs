@@ -90,22 +90,102 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.SvgImagesTest do
     assert diagnostic.message =~ "max_input_bytes"
   end
 
-  test("unused definitions and display none never call the root resolver", %{png: png}) do
+  defp recording_resolver(png) do
     parent = self()
 
-    resolver = fn %{reference: ref} ->
+    fn %{reference: ref} ->
       send(parent, {:loaded, ref})
       {:ok, png}
     end
+  end
 
+  test("unused definitions and display none never call the root resolver", %{png: png}) do
     html =
       "<svg width=40 height=20><defs><image id=unused href='unused.png' width=2 height=1 /><image id=selected href='selected.png' width=2 height=1 /></defs><g style='display:none'><image href='hidden.png' width=20 height=20 /></g><use href='#selected' width=20 height=10 /><image href='visible.png' x=20 width=20 height=20 /></svg>"
 
-    assert {:ok, _} = HtmlToPdf.render(html, asset_resolver: resolver)
+    assert {:ok, _} = HtmlToPdf.render(html, asset_resolver: recording_resolver(png))
     assert_received {:loaded, "selected.png"}
     assert_received {:loaded, "visible.png"}
     refute_received {:loaded, "unused.png"}
     refute_received {:loaded, "hidden.png"}
+  end
+
+  test "colors, metadata, navigation and inactive CSS do not select image definitions", %{
+    png: png
+  } do
+    html = """
+    <svg width="20" height="20">
+      <defs>
+        <image id="abc" href="unused.png" width="2" height="1"/>
+        <pattern id="unused" width="1" height="1">
+          <image href="overridden.png" width="2" height="1"/>
+        </pattern>
+      </defs>
+      <filter id="unselected"><feImage href="dormant.png"/></filter>
+      <a href="#abc">
+        <rect width="20" height="20" fill="#abc" stroke="#abc" class="#abc"
+              aria-label="#abc" data-info="url(#abc)" style="/* url(#abc) */ fill:#abc"/>
+      </a>
+      <rect width="20" height="20" fill="url(#unused)" style="fill:red"/>
+    </svg>
+    """
+
+    assert {:ok, _} = HtmlToPdf.render(html, asset_resolver: recording_resolver(png))
+    refute_received {:loaded, _}
+    assert {:ok, _} = HtmlToPdf.render(html)
+  end
+
+  test "computed styles follow nested pattern, mask and filter image references", %{png: png} do
+    html = """
+    <svg width="20" height="20">
+      <style>.tile { fill: url('#copy') }</style>
+      <defs>
+        <image id="tile" href="paint.png" width="2" height="1"/>
+        <image id="ignored" href="ignored.png" width="2" height="1"/>
+        <pattern id="base" width="2" height="1" patternUnits="userSpaceOnUse">
+          <use href="#tile" xlink:href="#ignored"/>
+        </pattern>
+        <pattern id="copy" xlink:href="#base"/>
+        <mask id="alpha"><image href="mask.png" width="20" height="20"/></mask>
+        <image id="input" href="input.png" width="2" height="1"/>
+      </defs>
+      <filter id="effect"><feImage href="#input"/></filter>
+      <rect class="tile" width="20" height="20" style="mask:url(#alpha);filter:url(#effect)"/>
+    </svg>
+    """
+
+    assert {:ok, _} = HtmlToPdf.render(html, asset_resolver: recording_resolver(png))
+    assert_received {:loaded, "paint.png"}
+    assert_received {:loaded, "mask.png"}
+    assert_received {:loaded, "input.png"}
+    refute_received {:loaded, "ignored.png"}
+  end
+
+  test "print marker tokens select images for segments and repeated markers", %{png: png} do
+    html = """
+    <svg width="20" height="20">
+      <defs>
+        <marker id="dot"><image href="dot.png" width="2" height="1"/></marker>
+        <marker id="segment"><image href="segment.png" width="2" height="1"/></marker>
+      </defs>
+      <line x1="2" y1="10" x2="18" y2="10" stroke="red"
+            marker-pattern="2 url('#dot') 2" marker-segment="url(#segment)"/>
+    </svg>
+    """
+
+    assert {:ok, _} = HtmlToPdf.render(html, asset_resolver: recording_resolver(png))
+    assert_received {:loaded, "dot.png"}
+    assert_received {:loaded, "segment.png"}
+  end
+
+  test "a missing paint target in a winning CSS declaration still reports its ID" do
+    html =
+      ~s|<svg width="20" height="20"><rect width="20" height="20" style="fill:url(#missing)"/></svg>|
+
+    assert {:error, {:invalid_document, diagnostic}} = HtmlToPdf.render(html)
+    assert diagnostic.stage == :style
+    assert diagnostic.source == "SVG"
+    assert diagnostic.message =~ "#missing has no target"
   end
 
   test("nested SVG converts to PNG and resolves child images against its source directory", %{

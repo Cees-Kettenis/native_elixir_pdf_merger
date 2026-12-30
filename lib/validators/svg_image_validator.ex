@@ -15,8 +15,14 @@ defmodule NativeElixirPdfUtilities.Validators.SvgImageValidator do
     SvgSceneValidator,
     SvgConverterValidator,
     SvgReferenceValidator,
+    SvgStyleValidator,
     SvgViewportValidator
   }
+
+  @definitions ~w(defs symbol pattern marker mask clipPath filter linearGradient radialGradient)
+  @reference_properties ~w(svg_fill svg_stroke svg_clip_path svg_mask svg_filter
+                           svg_marker_start svg_marker_mid svg_marker_end
+                           svg_marker_segment svg_marker_pattern)a
 
   @typep converter :: (map(), (-> :ok | {:error, term()}) ->
                          {:ok, binary() | map()} | {:error, term()})
@@ -230,35 +236,12 @@ defmodule NativeElixirPdfUtilities.Validators.SvgImageValidator do
   end
 
   defp active_references(node, selected? \\ false) do
-    if Map.get(node.style, :display) == :none or
-         (not selected? and node.tag in ~w(defs symbol pattern marker mask clipPath)) do
+    if Map.get(node.style, :display) == :none or (not selected? and node.tag in @definitions) do
       MapSet.new()
     else
       HtmlValidator.reserve_render_resource(:max_work, 1, :style)
-      values = Map.values(node.attributes) ++ Map.values(Map.get(node, :style, %{}))
 
-      ids =
-        Enum.reduce(values, MapSet.new(), fn value, ids ->
-          case value do
-            "#" <> id ->
-              MapSet.put(ids, id)
-
-            {:paint_server, id} ->
-              MapSet.put(ids, id)
-
-            {:fragment, id} ->
-              MapSet.put(ids, id)
-
-            value when is_binary(value) ->
-              Regex.scan(~r/url\(\s*#([^\s)]+)\s*\)/, value)
-              |> Enum.reduce(ids, fn [_, id], ids -> MapSet.put(ids, id) end)
-
-            _ ->
-              ids
-          end
-        end)
-
-      Enum.reduce(node.children, ids, fn child, ids ->
+      Enum.reduce(node.children, node_references(node), fn child, ids ->
         if Map.get(child, :type) == :element and Map.get(child, :namespace) == :svg,
           do: MapSet.union(ids, active_references(child)),
           else: ids
@@ -266,8 +249,40 @@ defmodule NativeElixirPdfUtilities.Validators.SvgImageValidator do
     end
   end
 
+  defp node_references(node) do
+    href =
+      if node.tag in ~w(use feImage pattern filter linearGradient radialGradient textPath),
+        do:
+          Map.get(node.attributes, SvgReferenceValidator.href_attribute(node), "")
+          |> String.trim()
+
+    ids =
+      case href do
+        "#" <> id -> MapSet.new([id])
+        _ -> MapSet.new()
+      end
+
+    # Use the winning declarations. Only the print marker extensions retain source text.
+    Enum.reduce(Map.take(node.style, @reference_properties), ids, fn
+      {_, {kind, id}}, ids when kind in [:paint_server, :fragment] ->
+        MapSet.put(ids, id)
+
+      {key, value}, ids
+      when key in [:svg_marker_segment, :svg_marker_pattern] and is_binary(value) ->
+        Enum.reduce(HtmlValidator.split_css_tokens(value), ids, fn token, ids ->
+          case SvgStyleValidator.parse("marker-mid", token) do
+            {:ok, {:fragment, id}} -> MapSet.put(ids, id)
+            _ -> ids
+          end
+        end)
+
+      _, ids ->
+        ids
+    end)
+  end
+
   defp prepare_selected(node, budget, opts, references, visible?, definition?, resources, fonts) do
-    definition? = definition? or node.tag in ~w(defs symbol pattern marker mask clipPath)
+    definition? = definition? or node.tag in @definitions
     referenced? = MapSet.member?(references, Map.get(node.attributes, "id"))
     definition? = definition? and not referenced?
     visible? = visible? and Map.get(node.style, :display) != :none
