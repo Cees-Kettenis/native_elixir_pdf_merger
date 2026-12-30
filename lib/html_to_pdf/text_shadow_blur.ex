@@ -8,7 +8,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.TextShadowBlur do
     Visibility
   }
 
-  alias NativeElixirPdfUtilities.Validators.HtmlValidator
+  alias NativeElixirPdfUtilities.Validators.{HtmlValidator, SvgValidator}
 
   @doc "Blurs selected glyph outlines and their decorations through the existing bounded SVG converter."
   @spec boxes(map(), map(), map(), term(), [map()], map()) :: [map()]
@@ -141,7 +141,10 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.TextShadowBlur do
             |> Map.merge(metadata)
           ]
         else
-          error -> throw({:render_resource_limit, error})
+          error ->
+            throw(
+              {:render_resource_limit, SvgValidator.generated_svg_error(error, "CSS text-shadow")}
+            )
         end
       end
     else

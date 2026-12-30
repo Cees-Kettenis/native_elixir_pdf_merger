@@ -8,7 +8,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssBoxPaint do
     SvgRasterizer
   }
 
-  alias NativeElixirPdfUtilities.Validators.HtmlValidator
+  alias NativeElixirPdfUtilities.Validators.{HtmlValidator, SvgValidator}
   @zero %{top: 0.0, right: 0.0, bottom: 0.0, left: 0.0}
 
   @doc "Reports decoration paint that needs a host rectangle even without a fill or border."
@@ -185,7 +185,10 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssBoxPaint do
           }
         ]
       else
-        error -> throw({:render_resource_limit, error})
+        error ->
+          throw(
+            {:render_resource_limit, SvgValidator.generated_svg_error(error, "CSS box-shadow")}
+          )
       end
     end
   end

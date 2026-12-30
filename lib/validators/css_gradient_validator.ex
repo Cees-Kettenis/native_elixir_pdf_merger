@@ -1,6 +1,6 @@
 defmodule NativeElixirPdfUtilities.Validators.CssGradientValidator do
   @moduledoc "CSS gradient syntax, stop fixup and shared raster admission."
-  alias NativeElixirPdfUtilities.{Diagnostics, Limits}
+  alias NativeElixirPdfUtilities.Diagnostics
 
   alias NativeElixirPdfUtilities.Validators.{
     HtmlValidator,
@@ -519,29 +519,19 @@ defmodule NativeElixirPdfUtilities.Validators.CssGradientValidator do
   @spec raster_plan(number(), number(), non_neg_integer()) ::
           {:ok, {pos_integer(), pos_integer()}} | {:error, term()}
   def raster_plan(width, height, stops) do
-    scale = Limits.get(:svg_raster_scale) / 0.75
-    w = max(ceil(width * scale), 1)
-    h = max(ceil(height * scale), 1)
+    case NativeElixirPdfUtilities.Validators.CssImageValueValidator.raster_plan(
+           width,
+           height,
+           stops,
+           "CSS gradient"
+         ) do
+      {:error, {reason, diagnostic}} ->
+        {:error,
+         {reason,
+          Diagnostics.with_context(diagnostic, module: __MODULE__, operation: :rasterize_gradient)}}
 
-    with :ok <-
-           NativeElixirPdfUtilities.Validators.CssImageValueValidator.reserve_surface(
-             w,
-             h,
-             w * h * (stops + 1)
-           ),
-         do: {:ok, {w, h}},
-         else: ({:error, {reason, diagnostic}} -> raster_failure(reason, diagnostic))
-  catch
-    {:render_resource_limit, {:error, {reason, diagnostic}}} -> raster_failure(reason, diagnostic)
-  end
-
-  defp raster_failure(reason, diagnostic) do
-    Diagnostics.error(diagnostic.stage, reason, "CSS gradient paint: " <> diagnostic.message,
-      module: __MODULE__,
-      source: "CSS gradient",
-      operation: :rasterize_gradient,
-      line: Map.get(diagnostic, :line),
-      column: Map.get(diagnostic, :column)
-    )
+      plan ->
+        plan
+    end
   end
 end

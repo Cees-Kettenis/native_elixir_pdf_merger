@@ -130,3 +130,75 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssEffectsTest do
              )
   end
 end
+
+defmodule NativeElixirPdfUtilities.HtmlToPdf.CssEffectsGlobalStateTest do
+  use ExUnit.Case, async: false
+  alias NativeElixirPdfUtilities.{HtmlToPdf, Limits}
+  alias NativeElixirPdfUtilities.Validators.{CssProjectionValidator, SvgValidator}
+
+  setup do
+    limits = Limits.effective()
+    on_exit(fn -> Limits.install(limits) end)
+    %{limits: limits}
+  end
+
+  test "generated SVG limits name the originating CSS effect", %{limits: limits} do
+    for {property, value, source} <- [
+          {"box-shadow", "2pt 2pt 4pt red", "CSS box-shadow"},
+          {"text-shadow", "2pt 2pt 4pt red", "CSS text-shadow"},
+          {"filter", "blur(1pt)", "CSS filter"},
+          {"backdrop-filter", "invert(1)", "CSS backdrop-filter"},
+          {"clip-path", "inset(0 50% 0 0)", "CSS clip-path"},
+          {"mask-image", "linear-gradient(red,blue)", "CSS mask"},
+          {"transform", "perspective(180pt) rotateY(20deg)", "CSS 3D transform"}
+        ] do
+      html = "<div style='width:20pt;height:20pt;background:red;#{property}:#{value}'>X</div>"
+      Limits.install(%{limits | max_raster_pixels: 1})
+
+      assert {:error, {:resource_limit_exceeded, diagnostic}} =
+               HtmlToPdf.render(html, system_font_discovery: false)
+
+      assert diagnostic.stage == :limits and diagnostic.reason == :resource_limit_exceeded
+      assert diagnostic.source == source and diagnostic.operation == :rasterize
+      assert diagnostic.message =~ source and diagnostic.message =~ "SVG"
+      assert diagnostic.message =~ "max_raster_pixels"
+
+      Limits.install(limits)
+      assert {:ok, _} = HtmlToPdf.render(html, system_font_discovery: false)
+    end
+  end
+
+  test "projection canvas limits identify the transform after texture conversion", %{
+    limits: limits
+  } do
+    region = %{x: 0, y: 0, width: 3, height: 3}
+    limits = %{limits | svg_raster_scale: 1}
+
+    for {key, amount} <- [max_raster_pixels: 16, max_decoded_bytes: 64, max_raster_work: 64] do
+      Limits.install(Map.put(limits, key, amount - 1))
+
+      assert {:error, {:resource_limit_exceeded, diagnostic}} =
+               CssProjectionValidator.canvas(region, 1)
+
+      assert diagnostic.stage == :limits and diagnostic.source == "CSS 3D transform"
+      assert diagnostic.message =~ Atom.to_string(key)
+      refute diagnostic.message =~ "SVG"
+
+      Limits.install(Map.put(limits, key, amount))
+      assert {:ok, {4, 4}} = CssProjectionValidator.canvas(region, 1)
+    end
+  end
+
+  test "generated SVG diagnostics preserve converter details and nested asset locations" do
+    error = SvgValidator.conversion_result({:error, :invalid_data})
+    assert {:error, {:invalid_document, original}} = error
+
+    assert {:error, {:invalid_document, diagnostic}} =
+             SvgValidator.generated_svg_error(error, "CSS filter")
+
+    assert diagnostic.stage == original.stage and diagnostic.source == "CSS filter"
+    assert diagnostic.message =~ original.message
+    specific = {:error, {:invalid_document, %{original | source: "tile.png"}}}
+    assert SvgValidator.generated_svg_error(specific, "CSS filter") == specific
+  end
+end

@@ -142,6 +142,8 @@ validator preparation code with unchecked data.
 | --- | --- |
 | `"PNG"` | Palette, CRC, scanline or compressed-data failures |
 | `"SVG"` | XML line number when available; converter errors keep their message |
+| CSS effect or colour glyph | The message can include details from the SVG converter used to paint it |
+| PDF preview | Canvas limits identify the page or contact sheet. For `Render.page_file/3`, the source is the path and the message names the page |
 
 | Reason | Next step |
 | --- | --- |

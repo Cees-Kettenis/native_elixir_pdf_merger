@@ -159,7 +159,8 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.ProjectionScene do
                  region,
                  [],
                  %{definitions: "", color: {0, 0, 0}, compositing_prefix: prefix},
-                 size
+                 size,
+                 "CSS 3D transform"
                ) do
           scopes = CssEffectScene.common_scopes(normalized) |> Enum.drop(length(prefix))
 

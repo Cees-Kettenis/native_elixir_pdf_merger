@@ -8,7 +8,7 @@ defmodule NativeElixirPdfUtilities.Validators.RenderImageValidator do
     JpegValidator,
     PdfImageValidator,
     PdfValidator,
-    PngValidator,
+    RasterValidator,
     RenderFaxValidator,
     ResourceBudgetValidator
   }
@@ -126,7 +126,13 @@ defmodule NativeElixirPdfUtilities.Validators.RenderImageValidator do
         with :ok <- ResourceBudgetValidator.reserve(:max_raster_pixels, count, :image, opts),
              :ok <- ResourceBudgetValidator.reserve(:max_decoded_bytes, 4 * count, :image, opts),
              :ok <- ResourceBudgetValidator.reserve(:max_work, count, :image, opts) do
-          PngValidator.validate_working_buffers(count * 6 + height, count * 4, width * 6, height)
+          RasterValidator.validate_working_buffers(
+            count * 6 + height,
+            count * 4,
+            width * 6,
+            height,
+            opts[:source]
+          )
         end
     end
   end

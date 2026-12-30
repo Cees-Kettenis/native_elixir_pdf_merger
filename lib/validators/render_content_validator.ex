@@ -1,7 +1,7 @@
 defmodule NativeElixirPdfUtilities.Validators.RenderContentValidator do
   @moduledoc false
 
-  alias NativeElixirPdfUtilities.Diagnostics
+  alias NativeElixirPdfUtilities.{Diagnostics, Limits}
   alias NativeElixirPdfUtilities.Pdf.Reader
   alias NativeElixirPdfUtilities.Validators.{PdfValidator, TextValidator}
 
@@ -49,13 +49,24 @@ defmodule NativeElixirPdfUtilities.Validators.RenderContentValidator do
     pixels = context.pixels
 
     with :ok <- PdfValidator.validate_value_depth(depth),
-         :ok <- PdfValidator.validate_reader_size(pixels * (depth + 1), :max_raster_pixels),
-         :ok <-
-           PdfValidator.validate_reader_size(
-             pixels * (12 + depth * 4),
-             :max_operation_memory_bytes
-           ) do
+         :ok <- layer_limit(context.page, :max_raster_pixels, pixels * (depth + 1)),
+         :ok <- layer_limit(context.page, :max_operation_memory_bytes, pixels * (12 + depth * 4)) do
       if extra == 0, do: :ok, else: PdfValidator.charge_reader_budget(:max_raster_work, pixels)
+    end
+  end
+
+  defp layer_limit(page, key, amount) do
+    maximum = Limits.get(key)
+
+    if amount <= maximum do
+      :ok
+    else
+      Diagnostics.error(
+        :limits,
+        :resource_limit_exceeded,
+        "preview layers on page #{page} exceed #{key} (required #{amount}, limit #{maximum})",
+        source: "page #{page}"
+      )
     end
   end
 

@@ -75,7 +75,9 @@ defmodule NativeElixirPdfUtilities.RenderFaxTest do
 
     assert {:error, {:invalid_pdf_input, _}} = decode(<<128>>, 8, 1, %{"EndOfBlock" => true})
     assert {:error, {:unsupported_pdf_feature, _}} = decode(<<128>>, 8, 1, %{"Columns" => 7})
-    assert {:error, {:resource_limit_exceeded, _}} = decode(<<128>>, 1728, 1)
+    assert {:error, {:resource_limit_exceeded, diagnostic}} = decode(<<128>>, 1728, 1)
+    assert diagnostic.source == "page 2" and diagnostic.stage == :limits
+    assert diagnostic.message =~ "fax image" and diagnostic.message =~ "max_decompression_ratio"
     stream = %{dictionary: %{"Filter" => {:name, "JBIG2Decode"}}, stream: <<0>>}
 
     assert {:error, {:unsupported_pdf_feature, %{message: message}}} =

@@ -8,7 +8,7 @@ defmodule NativeElixirPdfUtilities.Validators.RenderValidator do
     PdfValidator,
     ProtectionValidator,
     PdfPageGeometryValidator,
-    SvgValidator,
+    RasterValidator,
     TransformValidator
   }
 
@@ -149,7 +149,10 @@ defmodule NativeElixirPdfUtilities.Validators.RenderValidator do
         end
 
       Enum.reduce_while(outputs, {:ok, outputs}, fn canvas, result ->
-        with :ok <- SvgValidator.validate_raster_dimensions(canvas.width, canvas.height, nil),
+        source =
+          if columns, do: "contact sheet", else: "page #{hd(canvas.tiles).page.page_number}"
+
+        with :ok <- RasterValidator.validate_dimensions(canvas.width, canvas.height, nil, source),
              # Allow one RGBA canvas, an unpremultiplied copy and PNG output.
              true <- canvas.width * canvas.height * 12 <= Limits.get(:max_operation_memory_bytes) do
           {:cont, result}
@@ -159,7 +162,8 @@ defmodule NativeElixirPdfUtilities.Validators.RenderValidator do
              Diagnostics.error(
                :limits,
                :resource_limit_exceeded,
-               "preview buffers exceed max_operation_memory_bytes"
+               "#{source} preview buffers exceed max_operation_memory_bytes",
+               source: source
              )}
 
           error ->

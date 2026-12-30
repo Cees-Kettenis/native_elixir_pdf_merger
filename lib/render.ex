@@ -45,7 +45,15 @@ defmodule NativeElixirPdfUtilities.Render do
 
   @doc "Reads a PDF file under the input limit and renders one page."
   @spec page_file(Path.t(), pos_integer(), [option()]) :: result(image())
-  def page_file(path, number, opts \\ []), do: run(:page_file, path, number, opts)
+  def page_file(path, number, opts \\ []) do
+    case run(:page_file, path, number, opts) do
+      {:error, {:resource_limit_exceeded, %{stage: :limits, source: "page " <> _}}} = error ->
+        Diagnostics.with_source(error, path, :replace)
+
+      result ->
+        Diagnostics.with_source(result, path)
+    end
+  end
 
   @doc """
   Returns `{:ok, images}` with one PNG binary per page in document order by default.
@@ -84,7 +92,6 @@ defmodule NativeElixirPdfUtilities.Render do
         end
       end)
     end)
-    |> Diagnostics.with_source(if operation == :page_file, do: input)
   end
 
   defp render(context, layouts, options, operation) do

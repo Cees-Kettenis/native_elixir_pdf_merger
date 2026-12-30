@@ -7,6 +7,7 @@ defmodule NativeElixirPdfUtilities.Validators.ColorFontValidator do
     BitmapFontValidator,
     FontValidator,
     HtmlValidator,
+    SvgValidator,
     WriterValidator
   }
 
@@ -372,8 +373,14 @@ defmodule NativeElixirPdfUtilities.Validators.ColorFontValidator do
                  [],
                  Map.get(record, :context, %{mode: :inline, resources: %{}})
                ),
-             {:ok, image} <- PngDecoder.decode(png, budget, :admitted_pixels),
-             do: {:ok, image}
+             {:ok, image} <- PngDecoder.decode(png, budget, :admitted_pixels) do
+          {:ok, image}
+        else
+          error ->
+            if record.format == :colr,
+              do: SvgValidator.generated_svg_error(error, "COLR color glyph"),
+              else: error
+        end
 
       :png ->
         PngDecoder.decode(record.data, budget, true)

@@ -6,7 +6,9 @@ defmodule NativeElixirPdfUtilities.Validators.CssImageValueValidator do
     CssColorValidator,
     CssMathValidator,
     CssSyntaxValidator,
-    ResponsiveImageValidator
+    ResponsiveImageValidator,
+    RasterValidator,
+    ResourceBudgetValidator
   }
 
   @doc "Prepares URL, gradient, image-set and static image fallback values using the existing reference grammar."
@@ -691,19 +693,27 @@ defmodule NativeElixirPdfUtilities.Validators.CssImageValueValidator do
     end
   end
 
+  @doc "Admits a sampled CSS image at the configured density, including work per input."
+  @spec raster_plan(number(), number(), non_neg_integer(), String.t()) ::
+          {:ok, {pos_integer(), pos_integer()}} | {:error, term()}
+  def raster_plan(width, height, inputs, source) do
+    scale = NativeElixirPdfUtilities.Limits.get(:svg_raster_scale) / 0.75
+    w = max(ceil(width * scale), 1)
+    h = max(ceil(height * scale), 1)
+
+    with :ok <- reserve_surface(w, h, w * h * (inputs + 1), source), do: {:ok, {w, h}}
+  end
+
   @doc "Reserves a generated CSS surface using the existing raster, image and work budgets."
   @spec reserve_surface(pos_integer(), pos_integer(), non_neg_integer()) :: :ok | {:error, term()}
-  def reserve_surface(width, height, work) do
+  @spec reserve_surface(pos_integer(), pos_integer(), non_neg_integer(), String.t()) ::
+          :ok | {:error, term()}
+  def reserve_surface(width, height, work, source \\ "CSS image") do
     context = NativeElixirPdfUtilities.HtmlToPdf.ResourceContext.current()
     budget = if context == nil, do: nil, else: context.image_budget
 
-    with :ok <-
-           NativeElixirPdfUtilities.Validators.SvgValidator.validate_raster_dimensions(
-             width,
-             height,
-             budget
-           ),
-         do: HtmlValidator.reserve_render_resource(:max_raster_work, work, :layout)
+    with :ok <- RasterValidator.validate_dimensions(width, height, budget, source),
+         do: ResourceBudgetValidator.reserve(:max_raster_work, work, :limits, source: source)
   end
 
   @doc "Selects CSS alternatives with the same density policy as responsive HTML images."

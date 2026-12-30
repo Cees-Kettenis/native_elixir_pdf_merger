@@ -2,7 +2,6 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssImageValue do
   @moduledoc "Loads selected static CSS image values through the owning resource loader."
   alias NativeElixirPdfUtilities.Diagnostics
   alias NativeElixirPdfUtilities.HtmlToPdf.{CssColor, CssGradient}
-  alias NativeElixirPdfUtilities.Validators.CssGradientValidator
   alias NativeElixirPdfUtilities.Validators.{CssImageValueValidator, ResponsiveImageValidator}
 
   @doc "Loads only the selected candidate, retaining resource denials and shared budget failures."
@@ -19,7 +18,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssImageValue do
 
         %{kind: :url, source: source} ->
           with {:ok, image} <- loader.(source),
-               {:ok, image} <- crop_fragment(image, Map.get(selected, :spatial_fragment)),
+               {:ok, image} <- crop_fragment(image, Map.get(selected, :spatial_fragment), source),
                do: {:ok, %{kind: :decoded, image: image}}
 
         %{kind: :element, id: id} ->
@@ -64,11 +63,25 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssImageValue do
     end
   end
 
-  defp crop_fragment(image, fragment) do
+  defp crop_fragment(image, fragment, source) do
     case {image, fragment} do
-      {image, nil} -> {:ok, image}
-      {%{format: :png}, fragment} -> crop_surface(image, fragment)
-      _ -> fragment_error("CSS image fragments require a decoded PNG or SVG surface")
+      {image, nil} ->
+        {:ok, image}
+
+      {%{format: :png}, fragment} ->
+        case crop_surface(image, fragment) do
+          {:error, {:resource_limit_exceeded, _}} = error ->
+            # Keep inline image bytes out of diagnostic source labels.
+            if String.match?(source, ~r/\Adata:/i),
+              do: error,
+              else: Diagnostics.with_source(error, source, :replace)
+
+          result ->
+            result
+        end
+
+      _ ->
+        fragment_error("CSS image fragments require a decoded PNG or SVG surface")
     end
   end
 
@@ -82,7 +95,13 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssImageValue do
     height = min(ceil((y + h) * scale_y), image.height_px) - top
 
     if width > 0 and height > 0 do
-      with :ok <- CssImageValueValidator.reserve_surface(width, height, width * height) do
+      with :ok <-
+             CssImageValueValidator.reserve_surface(
+               width,
+               height,
+               width * height,
+               "CSS image crop"
+             ) do
         sample_bytes = div(image.bits_per_component, 8)
         color_bytes = sample_bytes * if(image.color_space == :device_gray, do: 1, else: 3)
 
@@ -181,7 +200,8 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssImageValue do
   end
 
   defp blend(values, width, height, style) do
-    with {:ok, {w, h}} <- CssGradientValidator.raster_plan(width, height, length(values)),
+    with {:ok, {w, h}} <-
+           CssImageValueValidator.raster_plan(width, height, length(values), "CSS cross-fade"),
          {:ok, prepared} <-
            CssImageValueValidator.map_blend(values, %{values: values}, fn value ->
              with {:ok, image} <- rasterize(value, width, height, style) do

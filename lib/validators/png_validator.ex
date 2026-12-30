@@ -150,19 +150,13 @@ defmodule NativeElixirPdfUtilities.Validators.PngValidator do
         ) ::
           :ok | {:error, {atom(), map()}}
   def validate_working_buffers(inflated_bytes, output_bytes, largest_row, rows) do
-    bytes = 3 * inflated_bytes + 3 * output_bytes + 64 * largest_row + 64 * rows
-    maximum = Limits.get(:max_operation_memory_bytes)
-
-    if bytes > maximum do
-      Diagnostics.error(
-        :limits,
-        :resource_limit_exceeded,
-        "PNG decoding work buffers exceed the #{maximum}-byte allowance",
-        source: "PNG"
-      )
-    else
-      :ok
-    end
+    NativeElixirPdfUtilities.Validators.RasterValidator.validate_working_buffers(
+      inflated_bytes,
+      output_bytes,
+      largest_row,
+      rows,
+      "PNG"
+    )
   end
 
   defp inflate(data, expected_size) do

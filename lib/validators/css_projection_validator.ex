@@ -328,7 +328,14 @@ defmodule NativeElixirPdfUtilities.Validators.CssProjectionValidator do
   @spec canvas(map(), non_neg_integer()) ::
           {:ok, {pos_integer(), pos_integer()}} | {:error, term()}
   def canvas(region, planes) do
-    alias NativeElixirPdfUtilities.Validators.{WriterValidator, SvgValidator}
+    alias NativeElixirPdfUtilities.Validators.{
+      WriterValidator,
+      SvgValidator,
+      RasterValidator,
+      ResourceBudgetValidator
+    }
+
+    context = [source: "CSS 3D transform", module: __MODULE__, operation: :resolve_css_projection]
 
     with :ok <-
            WriterValidator.validate_pdf_geometry([
@@ -345,14 +352,20 @@ defmodule NativeElixirPdfUtilities.Validators.CssProjectionValidator do
            SvgValidator.default_viewport_dimensions(region.width / 0.75, region.height / 0.75),
          width = dimensions[:width],
          height = dimensions[:height],
-         :ok <- SvgValidator.validate_raster_dimensions(width, height, nil),
+         :ok <- RasterValidator.validate_dimensions(width, height, nil, "CSS 3D transform"),
          :ok <-
-           HtmlValidator.reserve_render_resource(:max_decoded_bytes, width * height * 4, :layout),
+           ResourceBudgetValidator.reserve(
+             :max_decoded_bytes,
+             width * height * 4,
+             :limits,
+             context
+           ),
          :ok <-
-           HtmlValidator.reserve_render_resource(
+           ResourceBudgetValidator.reserve(
              :max_raster_work,
              width * height * max(planes, 1) * 4,
-             :layout
+             :limits,
+             context
            ) do
       {:ok, {width, height}}
     end

@@ -238,7 +238,14 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssBorderImage do
           end
       end
     else
-      error -> throw({:render_resource_limit, error})
+      error ->
+        failure =
+          with {:error, {reason, %{message: message} = diagnostic}} <- error do
+            property = if mode == :mask, do: "mask-border", else: "border-image"
+            {:error, {reason, %{diagnostic | message: "CSS #{property} failed. #{message}"}}}
+          end
+
+        throw({:render_resource_limit, failure})
     end
   end
 

@@ -1,7 +1,7 @@
 defmodule NativeElixirPdfUtilities.Validators.RenderFaxValidator do
   @moduledoc false
 
-  alias NativeElixirPdfUtilities.Diagnostics
+  alias NativeElixirPdfUtilities.{Diagnostics, Limits}
   alias NativeElixirPdfUtilities.Pdf.Reader
   alias NativeElixirPdfUtilities.Validators.{PdfValidator, ResourceBudgetValidator}
 
@@ -56,13 +56,23 @@ defmodule NativeElixirPdfUtilities.Validators.RenderFaxValidator do
     opts = [source: "page #{context.page}"]
     output = div(width + 7, 8) * height
 
+    limit_error = fn key ->
+      Diagnostics.error(
+        :limits,
+        :resource_limit_exceeded,
+        "fax image on page #{context.page} exceeds #{key}",
+        opts
+      )
+    end
+
     with {:ok, filter} <- Reader.resolve(context.document, stream.dictionary["Filter"]),
          {:ok, parms} <- Reader.resolve(context.document, stream.dictionary["DecodeParms"]),
          {:ok, data, settings} <- prepare(filter, parms, stream.stream, width, height, opts),
-         :ok <- PdfValidator.validate_decoded_stream_size(byte_size(data), output),
+         :ok <- PdfValidator.validate_decoded_stream_size(byte_size(data), output, limit_error),
          :ok <- ResourceBudgetValidator.reserve(:max_decoded_bytes, output, :image, opts),
          :ok <- ResourceBudgetValidator.reserve(:max_work, bit_size(data), :image, opts),
-         :ok <- PdfValidator.validate_reader_size(width + 3, :max_entries) do
+         :ok <-
+           if(width + 3 <= Limits.get(:max_entries), do: :ok, else: limit_error.(:max_entries)) do
       {rows, rest} = rows(data, width, height, settings, [], [])
       # The end-of-facsimile-block marker is two twelve-bit EOL codes.
       padding =

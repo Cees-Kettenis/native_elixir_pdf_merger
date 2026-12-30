@@ -497,11 +497,25 @@ defmodule NativeElixirPdfUtilities.Validators.PdfValidator do
   @doc "Checks final stream size and ratio after its stages have already charged aggregate bytes."
   @spec validate_decoded_stream_size(non_neg_integer(), non_neg_integer()) ::
           :ok | {:error, Diagnostics.detailed_error()}
-  def validate_decoded_stream_size(encoded_size, decoded_size) do
-    with :ok <- validate_reader_size(decoded_size, :max_decoded_bytes) do
-      if encoded_size > 0 and decoded_size > decompression_allowance(encoded_size),
-        do: reader_limit_error(:max_decompression_ratio),
-        else: :ok
+  def validate_decoded_stream_size(encoded_size, decoded_size),
+    do: validate_decoded_stream_size(encoded_size, decoded_size, &reader_limit_error/1)
+
+  @doc false
+  @spec validate_decoded_stream_size(
+          non_neg_integer(),
+          non_neg_integer(),
+          (Limits.key() -> {:error, Diagnostics.detailed_error()})
+        ) :: :ok | {:error, Diagnostics.detailed_error()}
+  def validate_decoded_stream_size(encoded_size, decoded_size, failure) do
+    cond do
+      decoded_size > Limits.get(:max_decoded_bytes) ->
+        failure.(:max_decoded_bytes)
+
+      encoded_size > 0 and decoded_size > decompression_allowance(encoded_size) ->
+        failure.(:max_decompression_ratio)
+
+      true ->
+        :ok
     end
   end
 

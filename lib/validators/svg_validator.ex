@@ -6,12 +6,10 @@ defmodule NativeElixirPdfUtilities.Validators.SvgValidator do
 
   alias NativeElixirPdfUtilities.Validators.{
     CssSyntaxValidator,
+    RasterValidator,
     HtmlValidator,
     ForeignContentValidator
   }
-
-  # ElixirResvg caps each output axis independently of the configured image budget.
-  @max_svg_axis 32_768
 
   @typedoc "Internal bounded XML summary issued by validate_processing/2, including original document geometry metadata."
   @type document_summary :: %{
@@ -105,7 +103,7 @@ defmodule NativeElixirPdfUtilities.Validators.SvgValidator do
     requested_height = max(ceil(height * requested), 1)
 
     if max(requested_width, requested_height) <=
-         min(Limits.get(:max_raster_dimension), @max_svg_axis) and
+         RasterValidator.max_axis() and
          requested_width * requested_height <= Limits.get(:max_raster_pixels) and
          requested_width * requested_height * 4 <= Limits.get(:max_decoded_bytes) and
          png_raster_budget(requested_width, requested_height) == :ok do
@@ -118,7 +116,7 @@ defmodule NativeElixirPdfUtilities.Validators.SvgValidator do
 
   defp bounded_sampling_scale(width, height, scale) do
     maximum_axis_scale =
-      div(min(Limits.get(:max_raster_dimension), @max_svg_axis), max(width, height))
+      div(RasterValidator.max_axis(), max(width, height))
 
     maximum_pixels =
       min(Limits.get(:max_raster_pixels), div(Limits.get(:max_decoded_bytes), 4))
@@ -146,36 +144,14 @@ defmodule NativeElixirPdfUtilities.Validators.SvgValidator do
   @spec validate_raster_dimensions(term(), term(), HtmlValidator.image_budget() | nil) ::
           :ok | {:error, {atom(), map()}}
   def validate_raster_dimensions(width, height, budget) do
-    if is_integer(width) and width > 0 and is_integer(height) and height > 0 do
-      with :ok <- if(is_nil(budget), do: :ok, else: HtmlValidator.validate_image_budget(budget)),
-           :ok <- validate_svg_raster_budget(width, height),
-           :ok <-
-             HtmlValidator.reserve_render_resource(
-               :max_raster_pixels,
-               width * height,
-               :style
-             ) do
-        if budget == nil,
-          do: :ok,
-          else: HtmlValidator.reserve_decoded_image(budget, width, height, 4)
-      end
-    else
-      Diagnostics.error(
-        :style,
-        :invalid_document,
-        "SVG raster dimensions must be positive integers",
-        source: "SVG"
-      )
+    case RasterValidator.validate_dimensions(width, height, budget, "SVG", :style) do
+      :ok ->
+        :ok
+
+      {:error, {reason, diagnostic}} ->
+        {:error,
+         {reason, Diagnostics.with_context(diagnostic, module: __MODULE__, operation: :rasterize)}}
     end
-  catch
-    {:render_resource_limit, {:error, {reason, diagnostic}}} ->
-      {:error,
-       {reason,
-        Diagnostics.with_context(diagnostic,
-          source: "SVG",
-          module: __MODULE__,
-          operation: :rasterize
-        )}}
   end
 
   @doc "Uses PNG compatibility rendering when the raw planes could exceed conversion limits."
@@ -1368,52 +1344,13 @@ defmodule NativeElixirPdfUtilities.Validators.SvgValidator do
     end
   end
 
-  defp validate_svg_raster_budget(width, height) do
-    max_dimension = Limits.get(:max_raster_dimension)
-    max_pixels = Limits.get(:max_raster_pixels)
-
-    cond do
-      width > max_dimension or height > max_dimension ->
-        Diagnostics.error(
-          :limits,
-          :resource_limit_exceeded,
-          "SVG raster dimensions #{width}x#{height} exceed max_raster_dimension (#{max_dimension}-pixel per-axis limit)",
-          source: "SVG",
-          module: __MODULE__,
-          operation: :rasterize
-        )
-
-      width * height > max_pixels ->
-        Diagnostics.error(
-          :limits,
-          :resource_limit_exceeded,
-          "SVG raster dimensions #{width}x#{height} exceed max_raster_pixels (#{max_pixels}-pixel limit)",
-          source: "SVG",
-          module: __MODULE__,
-          operation: :rasterize
-        )
-
-      width > 0x7FFFFFFF or height > 0x7FFFFFFF ->
-        # PNG dimensions and the renderer's signed geometry are fixed format bounds.
-        Diagnostics.error(
-          :style,
-          :invalid_document,
-          "SVG raster dimensions exceed the PNG signed 31-bit dimension range",
-          source: "SVG"
-        )
-
-      width > @max_svg_axis or height > @max_svg_axis ->
-        Diagnostics.error(
-          :limits,
-          :resource_limit_exceeded,
-          "SVG raster dimensions #{width}x#{height} exceed the renderer's #{@max_svg_axis}-pixel per-axis limit",
-          source: "SVG",
-          module: __MODULE__,
-          operation: :rasterize
-        )
-
-      true ->
-        :ok
+  @doc "Identifies the feature that generated an SVG while retaining specific nested failures."
+  @spec generated_svg_error({:error, {atom(), map()}}, String.t()) :: {:error, {atom(), map()}}
+  def generated_svg_error(error, source) do
+    with {:error, {reason, %{source: "SVG"} = diagnostic}} <- error do
+      stage = if reason == :resource_limit_exceeded, do: :limits, else: diagnostic.stage
+      message = "#{source} failed during SVG conversion. #{diagnostic.message}"
+      {:error, {reason, %{diagnostic | source: source, stage: stage, message: message}}}
     end
   end
 end

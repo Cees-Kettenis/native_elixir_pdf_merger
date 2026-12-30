@@ -197,13 +197,71 @@ end
 
 defmodule NativeElixirPdfUtilities.Validators.CssImageValueValidatorGlobalStateTest do
   use ExUnit.Case, async: false
-  alias NativeElixirPdfUtilities.{Limits}
+  alias NativeElixirPdfUtilities.{HtmlToPdf, Limits}
   alias NativeElixirPdfUtilities.HtmlToPdf.{HtmlParser, Style}
 
   alias NativeElixirPdfUtilities.Validators.{
     CssImageValueValidator,
     HtmlValidator
   }
+
+  test "CSS image limits identify the operation that requested the pixels" do
+    limits = Limits.effective()
+    on_exit(fn -> Limits.install(limits) end)
+    opts = [system_font_discovery: false]
+
+    for {css, source} <- [
+          {"background:linear-gradient(red,blue)", "CSS gradient"},
+          {"background:conic-gradient(red,blue)", "CSS gradient"},
+          {"border:2pt solid transparent;border-image:linear-gradient(red,blue) 20 / 2pt",
+           "CSS gradient"},
+          {"background:cross-fade(red,blue)", "CSS cross-fade"}
+        ] do
+      html = "<div style='width:20pt;height:20pt;#{css}'></div>"
+
+      for key <- [:max_raster_pixels, :max_raster_work] do
+        Limits.install(Map.put(limits, key, 1))
+        assert {:error, {:resource_limit_exceeded, diagnostic}} = HtmlToPdf.render(html, opts)
+        assert diagnostic.source == source and diagnostic.stage == :limits
+        assert diagnostic.message =~ Atom.to_string(key)
+        refute diagnostic.message =~ "SVG"
+        if css =~ "border-image", do: assert(diagnostic.message =~ "border-image")
+        if source == "CSS cross-fade", do: refute(diagnostic.operation == :rasterize_gradient)
+      end
+
+      Limits.install(limits)
+      assert {:ok, _pdf} = HtmlToPdf.render(html, opts)
+    end
+  end
+
+  test "image crops and solid colors report the operation that crosses the shared pixel limit" do
+    alias NativeElixirPdfUtilities.TestSupport.PngFixture
+    limits = Limits.effective()
+    on_exit(fn -> Limits.install(limits) end)
+    png = PngFixture.build(2, 2, 6, 8, 0, fn _, _ -> [255, 0, 0, 255] end)
+    opts = [system_font_discovery: false, assets: %{"tile.png" => {:bytes, png}}]
+    tile = "<div style='width:20pt;height:20pt;background:image(red)'></div>"
+
+    crop =
+      ~s|<div style="width:20pt;height:20pt;background-image:image('tile.png#xywh=0,0,1,1')"></div>|
+
+    inline = String.replace(crop, "tile.png", "data:image/png;base64," <> Base.encode64(png))
+
+    for {html, needed, source} <- [
+          {tile <> tile, 2, "CSS image"},
+          {crop, 5, "tile.png"},
+          {inline, 5, "CSS image crop"}
+        ] do
+      Limits.install(%{limits | max_raster_pixels: needed - 1})
+      assert {:error, {:resource_limit_exceeded, diagnostic}} = HtmlToPdf.render(html, opts)
+      assert diagnostic.source == source and diagnostic.stage == :limits
+      assert diagnostic.message =~ "max_raster_pixels"
+      if needed == 5, do: assert(diagnostic.message =~ "CSS image crop")
+      refute diagnostic.message =~ "SVG"
+      Limits.install(%{limits | max_raster_pixels: needed})
+      assert {:ok, _pdf} = HtmlToPdf.render(html, opts)
+    end
+  end
 
   test "hidden generated images load no assets and generated surfaces retain shared budget diagnostics" do
     {:ok, dom} =

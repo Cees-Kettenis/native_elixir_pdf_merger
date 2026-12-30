@@ -180,7 +180,72 @@ defmodule NativeElixirPdfUtilities.Validators.RenderValidatorLimitsTest do
   alias NativeElixirPdfUtilities.Limits
   alias NativeElixirPdfUtilities.HtmlToPdf.PdfWriter
   alias NativeElixirPdfUtilities.Pdf.Reader
-  alias NativeElixirPdfUtilities.Validators.{RenderValidator, ResourceBudgetValidator}
+
+  alias NativeElixirPdfUtilities.Validators.{
+    RenderContentValidator,
+    RenderFaxValidator,
+    RenderImageValidator,
+    RenderValidator,
+    ResourceBudgetValidator
+  }
+
+  test "PDF image working buffers and fax row limits identify their page" do
+    limits = Limits.effective()
+    on_exit(fn -> Limits.install(limits) end)
+    context = %{document: %{}, page: 2}
+    Limits.install(%{limits | max_operation_memory_bytes: 894})
+
+    assert {:error, {:resource_limit_exceeded, diagnostic}} =
+             RenderImageValidator.admit_sampling(context, 2, 1, nil)
+
+    assert diagnostic.stage == :limits and diagnostic.reason == :resource_limit_exceeded
+    assert diagnostic.source == "page 2" and diagnostic.message =~ "max_operation_memory_bytes"
+    refute diagnostic.message =~ "PNG"
+    Limits.install(%{limits | max_operation_memory_bytes: 895})
+    assert :ok = RenderImageValidator.admit_sampling(context, 2, 1, nil)
+
+    stream = %{
+      dictionary: %{
+        "Filter" => {:name, "CCITTFaxDecode"},
+        "DecodeParms" => %{"K" => -1, "Columns" => 8, "EndOfBlock" => false}
+      },
+      stream: <<128>>
+    }
+
+    Limits.install(%{limits | max_entries: 10})
+
+    assert {:error, {:resource_limit_exceeded, diagnostic}} =
+             RenderFaxValidator.decode(context, stream, 8, 1)
+
+    assert diagnostic.stage == :limits and diagnostic.reason == :resource_limit_exceeded
+
+    assert diagnostic.source == "page 2" and diagnostic.message =~ "fax image" and
+             diagnostic.message =~ "max_entries"
+
+    Limits.install(%{limits | max_entries: 11})
+    assert {:ok, <<255>>} = RenderFaxValidator.decode(context, stream, 8, 1)
+  end
+
+  test "preview layers report the page and the exceeded memory allowance" do
+    limits = Limits.effective()
+    on_exit(fn -> Limits.install(limits) end)
+    context = %{page: 3, pixels: 400, layers: 1}
+    Limits.install(%{limits | max_operation_memory_bytes: 6399})
+
+    assert {:error, {:resource_limit_exceeded, diagnostic}} =
+             RenderContentValidator.layer(context, 0)
+
+    assert diagnostic.stage == :limits and diagnostic.reason == :resource_limit_exceeded
+    assert diagnostic.source == "page 3"
+
+    assert diagnostic.message =~ "preview layers" and
+             diagnostic.message =~ "max_operation_memory_bytes"
+
+    assert diagnostic.message =~ "6400"
+
+    Limits.install(%{limits | max_operation_memory_bytes: 6400})
+    assert :ok = RenderContentValidator.layer(context, 0)
+  end
 
   test "canvases share the operation pixel budget and each fits the memory allowance" do
     limits = Limits.effective()

@@ -93,7 +93,8 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssMask do
                      region,
                      [],
                      %{definitions: "", color: {0, 0, 0}},
-                     size
+                     size,
+                     "CSS mask"
                    ),
                  layer_alpha = alpha(layer, Enum.at(mask.modes, rem(index, length(mask.modes)))),
                  {:ok, combined} <-
@@ -129,7 +130,14 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssMask do
       boxes = CssBorderImage.boxes(Map.merge(style, mask.border), rect, :mask)
 
       with {:ok, %{image: image}} <-
-             CssEffectScene.render(boxes, region, [], %{definitions: "", color: {0, 0, 0}}, size),
+             CssEffectScene.render(
+               boxes,
+               region,
+               [],
+               %{definitions: "", color: {0, 0, 0}},
+               size,
+               "CSS mask-border"
+             ),
            do: composite(alpha, alpha(image, mask.border_mode), "intersect")
     end
   end

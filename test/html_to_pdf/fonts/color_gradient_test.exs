@@ -65,7 +65,7 @@ end
 defmodule NativeElixirPdfUtilities.HtmlToPdf.ColorGradientGlobalStateTest do
   use ExUnit.Case, async: false
   alias NativeElixirPdfUtilities.TestSupport.FontCorpus
-  alias NativeElixirPdfUtilities.{Limits, Text}
+  alias NativeElixirPdfUtilities.{HtmlToPdf, Limits, Text}
   alias NativeElixirPdfUtilities.HtmlToPdf.{Font, PngDecoder, PdfWriter}
 
   alias NativeElixirPdfUtilities.Validators.{
@@ -78,6 +78,28 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.ColorGradientGlobalStateTest do
     limits = Limits.effective()
     on_exit(fn -> Limits.install(limits) end)
     :ok
+  end
+
+  test "color glyph limits distinguish sampled COLR gradients, generated SVG and SVG fonts" do
+    limits = Limits.effective()
+
+    for {file, glyph, source} <- [
+          {"selected-colr-paints.ttf", "&#xe005;", "COLR radial gradient"},
+          {"selected-colr.ttf", "H", "COLR color glyph"},
+          {"selected-svg.ttf", "H", "SVG"}
+        ] do
+      html = "<p style='font-family:Paints;font-size:24pt'>#{glyph}</p>"
+      data = File.read!(FontCorpus.path(file))
+      opts = [fonts: [%{family: "Paints", data: data}], system_font_discovery: false]
+      Limits.install(%{limits | max_raster_pixels: 1})
+      assert {:error, {:resource_limit_exceeded, diagnostic}} = HtmlToPdf.render(html, opts)
+      assert diagnostic.stage == :limits and diagnostic.source == source
+      assert diagnostic.message =~ "max_raster_pixels"
+      if source == "COLR radial gradient", do: refute(diagnostic.message =~ "SVG")
+
+      Limits.install(limits)
+      assert {:ok, _pdf} = HtmlToPdf.render(html, opts)
+    end
   end
 
   test "radial PNG samples and nested color artwork retain alpha, resources and extraction" do

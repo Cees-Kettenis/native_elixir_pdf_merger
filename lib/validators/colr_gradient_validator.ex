@@ -1,7 +1,7 @@
 defmodule NativeElixirPdfUtilities.Validators.ColrGradientValidator do
   @moduledoc false
   alias NativeElixirPdfUtilities.Limits
-  alias NativeElixirPdfUtilities.Validators.{FontValidator, HtmlValidator, SvgValidator}
+  alias NativeElixirPdfUtilities.Validators.{FontValidator, HtmlValidator, RasterValidator}
 
   @doc "Rasterizes an admitted COLR two-circle radial gradient, including negative and shrinking radii, using the OpenType sampling equation."
   @spec prepare_radial(
@@ -18,7 +18,8 @@ defmodule NativeElixirPdfUtilities.Validators.ColrGradientValidator do
       height = max(1, ceil((top - bottom) * size / units / 0.75 * Limits.get(:svg_raster_scale)))
       budget = HtmlValidator.new_image_budget()
 
-      with :ok <- SvgValidator.validate_raster_dimensions(width, height, budget) do
+      with :ok <-
+             RasterValidator.validate_dimensions(width, height, budget, "COLR radial gradient") do
         FontValidator.reserve(:max_work, width * height * (length(stops) + 1))
 
         rows =

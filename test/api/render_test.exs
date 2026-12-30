@@ -324,6 +324,45 @@ defmodule NativeElixirPdfUtilities.RenderLimitsTest do
   alias NativeElixirPdfUtilities.{HtmlToPdf, Limits, Render}
   alias NativeElixirPdfUtilities.HtmlToPdf.PdfWriter
 
+  @tag :tmp_dir
+  test "pixel limits identify the requested page, input file or contact sheet", %{tmp_dir: dir} do
+    limits = Limits.effective()
+    on_exit(fn -> Limits.install(limits) end)
+    {:ok, pdf} = PdfWriter.render(List.duplicate(%{size: {20, 20}, boxes: []}, 2))
+    path = Path.join(dir, "pages.pdf")
+    File.write!(path, pdf)
+    opts = [dpi: 72, format: :rgba]
+    sheet = [columns: 2, width: 40, format: :rgba]
+
+    for {limit, operation, args, source, label} <- [
+          {399, :page, [pdf, 2, opts], "page 2", "page 2"},
+          {399, :page_file, [path, 2, opts], path, "page 2"},
+          {399, :thumbnail, [pdf, 1, [width: 20]], "page 1", "page 1"},
+          {799, :pages, [pdf, [pages: [2, 1]] ++ opts], "page 1", "page 1"},
+          {639, :contact_sheet, [pdf, sheet], "contact sheet", "contact sheet"},
+          {1279, :contact_sheet, [pdf, sheet], "page 1", "preview layers"}
+        ] do
+      Limits.install(%{limits | max_raster_pixels: limit})
+
+      assert {:error, {:resource_limit_exceeded, diagnostic}} = apply(Render, operation, args)
+      assert diagnostic.reason == :resource_limit_exceeded and diagnostic.stage == :limits
+      assert diagnostic.operation == operation and diagnostic.module == Render
+      assert diagnostic.source == source
+      assert diagnostic.message =~ label and diagnostic.message =~ "max_raster_pixels"
+      refute diagnostic.message =~ "SVG"
+      refute diagnostic.message =~ "PDF reader"
+      if operation == :pages, do: assert(diagnostic.message =~ "400 required, 399 remaining")
+    end
+
+    Limits.install(%{limits | max_raster_pixels: 400})
+    assert {:ok, %{width: 20, height: 20}} = Render.page_file(path, 2, opts)
+    Limits.install(%{limits | max_raster_pixels: 800})
+    assert {:ok, [_, _]} = Render.pages(pdf, opts)
+    # The 40x16 sheet also needs one full-size clipping layer.
+    Limits.install(%{limits | max_raster_pixels: 1280})
+    assert {:ok, %{width: 40, height: 16}} = Render.contact_sheet(pdf, sheet)
+  end
+
   test "preview limits apply to PDF operands independently of glyph design units" do
     limits = Limits.effective()
     on_exit(fn -> Limits.install(limits) end)

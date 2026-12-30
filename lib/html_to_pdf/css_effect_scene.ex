@@ -11,6 +11,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssEffectScene do
   alias NativeElixirPdfUtilities.Validators.{
     CssCompositingValidator,
     CssEffectsValidator,
+    SvgValidator,
     HtmlValidator,
     WriterValidator
   }
@@ -135,7 +136,8 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssEffectScene do
                  elem(size, 1),
                  effect.filters
                ),
-             {:ok, foreground} <- render(page.boxes, region, effect.filters, effect, size),
+             {:ok, foreground} <-
+               render(page.boxes, region, effect.filters, effect, size, foreground_source(effect)),
              {:ok, background} <- backdrop(backdrop, region, effect, size),
              {:ok, paint} <- mask_paint(foreground, background, effect, region, size) do
           logical = logical_boxes(box.boxes)
@@ -169,6 +171,15 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssEffectScene do
     end
   end
 
+  defp foreground_source(effect) do
+    cond do
+      effect.filters != [] -> "CSS filter"
+      effect.backdrop != [] -> "CSS backdrop-filter"
+      Map.get(effect, :clip) != nil -> "CSS clip-path"
+      true -> "CSS mask"
+    end
+  end
+
   # Masking follows filter/backdrop composition once for the entire element.
   defp mask_paint(foreground, background, effect, region, size) do
     if NativeElixirPdfUtilities.Validators.CssMaskValidator.active?(Map.get(effect, :style, %{})) do
@@ -181,7 +192,8 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssEffectScene do
                    region,
                    [],
                    %{definitions: "", color: {0, 0, 0}},
-                   size
+                   size,
+                   "CSS mask"
                  )
              ),
            {:ok, image} <-
@@ -217,14 +229,24 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssEffectScene do
       }
 
       with {:ok, context} <- WriterValidator.prepare_paint_plane(boxes, size),
-           {:ok, image} <- render(hd(context.pages).boxes, region, effect.backdrop, effect, size),
+           {:ok, image} <-
+             render(
+               hd(context.pages).boxes,
+               region,
+               effect.backdrop,
+               effect,
+               size,
+               "CSS backdrop-filter"
+             ),
            do: {:ok, [Map.put(image, :clip, clip)]}
     end
   end
 
   @doc "Renders admitted native paint at the configured SVG sampling scale through the existing converter."
   @spec render([map()], map(), list(), map(), tuple()) :: {:ok, map()} | {:error, {atom(), map()}}
-  def render(boxes, region, operations, effect, {_width, height}) do
+  @spec render([map()], map(), list(), map(), tuple(), String.t()) ::
+          {:ok, map()} | {:error, {atom(), map()}}
+  def render(boxes, region, operations, effect, {_width, height}, source \\ "CSS filter") do
     prefix = Map.get_lazy(effect, :compositing_prefix, fn -> common_scopes(boxes) end)
 
     with {:ok, artwork, resources} <- svg_boxes(boxes, height, prefix),
@@ -273,6 +295,8 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.CssEffectScene do
            css_source_positioned: true,
            css_compositing_scopes: prefix
          })}
+      else
+        error -> SvgValidator.generated_svg_error(error, source)
       end
     end
   end
