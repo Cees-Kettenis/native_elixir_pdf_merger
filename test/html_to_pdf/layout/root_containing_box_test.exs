@@ -2,9 +2,70 @@ alias NativeElixirPdfUtilities.TestSupport.Paths
 
 defmodule NativeElixirPdfUtilities.HtmlToPdf.RootContainingBoxTest do
   use ExUnit.Case, async: true
-  alias NativeElixirPdfUtilities.HtmlToPdf.{HtmlParser, Layout, Style}
+  alias NativeElixirPdfUtilities.{HtmlToPdf, Outlines, Text}
+  alias NativeElixirPdfUtilities.HtmlToPdf.{HtmlParser, Layout, Pagination, PdfWriter, Style}
 
   @image "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAICAIAAAB/FOjAAAAAGElEQVR4nGM4oSGHFYkELMCKGEY10EIDAJ7zhIFJAvtOAAAAAElFTkSuQmCC"
+
+  test "boxless roots keep adjacent inline content together and preserve intervening blocks" do
+    html =
+      "<div style='display:contents;padding:30pt'>A<span>B</span></div>C" <>
+        "<p style='margin:0'>D</p><span>E</span><br>F"
+
+    assert {:ok, dom} = HtmlParser.parse_detailed(html)
+    assert {:ok, styled} = Style.compute_detailed(dom)
+    assert {:ok, layout} = Layout.layout(styled, page_size: {180, 150}, margin: 9)
+
+    text = Enum.filter(layout.boxes, &(&1.type == :text))
+    assert Enum.map_join(text, & &1.text) == "ABCDEF"
+    assert [first, middle, last, final] = Enum.chunk_by(text, & &1.y)
+    assert Enum.map_join(first, & &1.text) == "ABC"
+    assert Enum.all?([first, middle, last, final], &(hd(&1).x == 9))
+
+    assert {:ok, pages} = Pagination.paginate(layout)
+    assert {:ok, pdf} = PdfWriter.render(pages)
+    assert {:ok, "ABC\nD\nE\nF"} = Text.extract(pdf)
+  end
+
+  test "a boxless body preserves the heading outline and generated text without body edges" do
+    html = """
+    <style>body, h1 {display:contents; padding:12pt; border:4pt solid red}
+    body::before {content:'Start '} body::after {content:' End'}</style>
+    <body><h1>Chapter</h1></body>
+    """
+
+    assert {:ok, pdf} = HtmlToPdf.render(html, outlines: :headings, margin: 0)
+    assert {:ok, "Start Chapter End"} = Text.extract(pdf)
+    assert {:ok, [%{page: 1, title: "Chapter"}]} = Outlines.get(pdf)
+  end
+
+  test "root inline formatting uses the html alignment and groups adjacent atomic boxes" do
+    html =
+      "<html style='text-align:right'><body style='display:contents'>" <>
+        "<span style='display:inline-flex'>A</span><span style='display:inline-flex'>B</span>" <>
+        "</body></html>"
+
+    assert {:ok, dom} = HtmlParser.parse_detailed(html)
+    assert {:ok, styled} = Style.compute_detailed(dom)
+    assert {:ok, layout} = Layout.layout(styled, page_size: {180, 150}, margin: 0)
+    assert [a, b] = Enum.filter(layout.boxes, &(&1.type == :text))
+    assert a.y == b.y and a.x < b.x
+    assert_in_delta b.x + b.width, 180, 0.01
+  end
+
+  test "a root image joins adjacent text but keeps its original box when alone" do
+    image = "<img src='#{@image}'>"
+    assert {:ok, dom} = HtmlParser.parse_detailed(image)
+    assert {:ok, tree} = Style.compute_detailed(dom)
+    assert {:ok, %{boxes: [%{type: :image} = single]}} = Layout.layout(tree)
+
+    assert {:ok, dom} = HtmlParser.parse_detailed("<div style='display:contents'>#{image}A</div>")
+    assert {:ok, tree} = Style.compute_detailed(dom)
+    assert {:ok, layout} = Layout.layout(tree)
+    assert [picture, text] = Enum.filter(layout.boxes, &(&1.type in [:image, :text]))
+    assert picture.width == single.width and picture.height == single.height
+    assert text.text == "A" and text.x == picture.x + picture.width
+  end
 
   test "root authored and constrained widths define body percentage references" do
     for {root, expected} <- [

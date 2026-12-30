@@ -592,7 +592,11 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Style do
                                  {:line_grid, context.root_canvas_key},
                                  fn -> false end
                                ),
-                             publishing_base_style: root_style,
+                             publishing_base_style:
+                               if(is_nil(body_style) and not is_nil(root_canvas_style),
+                                 do: text_style(root_canvas_style),
+                                 else: root_style
+                               ),
                              document_recto:
                                NativeElixirPdfUtilities.HtmlToPdf.PageGeometry.recto(
                                  body_style || root_canvas_style || root_style
@@ -1720,6 +1724,9 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Style do
 
                     rendered =
                       case tag do
+                        "body" when element_style.display == :contents ->
+                          rendered_children
+
                         "body" ->
                           [
                             Map.merge(

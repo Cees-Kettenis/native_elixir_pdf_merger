@@ -331,7 +331,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Layout do
 
                 styled_tree =
                   styled_tree
-                  |> attach_positioned_descendants()
+                  |> prepare_root_flow()
                   |> collapse_child_margins(
                     nil,
                     if(deferred_box_edges?(styled_tree), do: root_width)
@@ -1450,8 +1450,36 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Layout do
     end)
   end
 
-  defp attach_positioned_descendants(%{type: :document, children: children} = document) do
+  defp prepare_root_flow(%{type: :document, children: children} = document) do
     {children, positioned_children} = collect_positioned_children(children)
+
+    # Fragments and display:contents can expose inline siblings directly to the
+    # document's block layout. Give each consecutive run one anonymous block.
+    children =
+      if Enum.any?(children, &(Map.get(&1.style, :display) != :none and inline_flow_child?(&1))) do
+        style =
+          NativeElixirPdfUtilities.HtmlToPdf.Style.anonymous_box_style(
+            Map.get(document, :publishing_base_style, %{}),
+            :block
+          )
+
+        children
+        |> Enum.chunk_by(&inline_flow_child?/1)
+        |> Enum.flat_map(fn
+          # Standalone images and static position anchors already have root
+          # placement. Neither should introduce an extra line.
+          [%{style: style}] = single
+          when style.display == :image or is_map_key(style, :_static_position_anchor) ->
+            single
+
+          [first | _] = group ->
+            if inline_flow_child?(first),
+              do: [%{type: :element, tag: nil, style: style, children: group}],
+              else: group
+        end)
+      else
+        children
+      end
 
     document
     |> Map.put(:children, children)
@@ -4698,8 +4726,8 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Layout do
       %{type: :element, style: %{display: :image, image_display: :inline}} ->
         true
 
-      %{type: :element, style: %{display: display}} ->
-        display in [
+      %{type: :element, style: style} ->
+        :maps.get(:display, style, nil) in [
           :inline,
           :inline_block,
           :inline_flex,
