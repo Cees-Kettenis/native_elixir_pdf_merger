@@ -118,7 +118,10 @@ defmodule NativeElixirPdfUtilities.Validators.MergeValidator do
                 {:halt, :invalid}
 
               aggregate_bytes + byte_size(input) > remaining ->
-                {:halt, resource_limit_error("aggregate merge input bytes exceed the limit")}
+                {:halt,
+                 resource_limit_error(
+                   "aggregate merge input bytes exceed remaining max_input_bytes (#{remaining})"
+                 )}
 
               true ->
                 {:cont, {:ok, aggregate_bytes + byte_size(input)}}
@@ -376,9 +379,9 @@ defmodule NativeElixirPdfUtilities.Validators.MergeValidator do
   end
 
   defp prepare_page_inheritances(document, pages, object_by_ref) do
-    Enum.reduce_while(pages, {:ok, %{}}, fn page, {:ok, inheritances} ->
-      page_number = elem(page.ref, 0)
-
+    pages
+    |> Enum.with_index(1)
+    |> Enum.reduce_while({:ok, %{}}, fn {page, page_number}, {:ok, inheritances} ->
       with {:ok, %{media_box: media_box, crop_box: crop_box, rotate: rotate}} <-
              PdfPageGeometryValidator.prepare(document, page, page_number, :visible),
            :ok <- validate_resources(document, page.resources, page_number),
@@ -398,7 +401,7 @@ defmodule NativeElixirPdfUtilities.Validators.MergeValidator do
         inheritances =
           inheritances
           |> Map.put(page.ref, prepared)
-          |> Map.put(page_number, prepared)
+          |> Map.put(elem(page.ref, 0), prepared)
 
         {:cont, {:ok, inheritances}}
       else

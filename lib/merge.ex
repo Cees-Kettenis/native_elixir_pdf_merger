@@ -61,6 +61,8 @@ defmodule NativeElixirPdfUtilities.Merge do
   end
 
   defp prepare_inputs(inputs, target, encryption) do
+    multiple? = match?([_, _ | _], inputs)
+
     inputs
     |> Enum.with_index(1)
     |> Enum.reduce_while({:ok, [], false}, fn {input, index}, {:ok, prepared, has_metadata} ->
@@ -84,6 +86,10 @@ defmodule NativeElixirPdfUtilities.Merge do
         has_metadata = has_metadata or features[:info] != nil or features[:metadata] != nil
         {:cont, {:ok, [assembly_input | prepared], has_metadata}}
       else
+        {:error, {reason, %{stage: :page_tree, source: "page " <> _} = diagnostic}}
+        when multiple? ->
+          {:halt, {:error, {reason, %{diagnostic | source: "#{source}, #{diagnostic.source}"}}}}
+
         {:error, {reason, diagnostic}} ->
           {:halt, {:error, {reason, Diagnostics.with_context(diagnostic, source: source)}}}
       end

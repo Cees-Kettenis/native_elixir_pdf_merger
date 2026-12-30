@@ -127,15 +127,30 @@ defmodule NativeElixirPdfUtilities.MergeGlobalStateTest do
              Merge.merge(List.duplicate(shared_input, 100))
 
     assert bytes_diagnostic.stage == :limits
-    assert bytes_diagnostic.message == "aggregate merge input bytes exceed the limit"
+    assert bytes_diagnostic.module == Merge and bytes_diagnostic.operation == :merge
+
+    assert bytes_diagnostic.message ==
+             "aggregate merge input bytes exceed remaining max_input_bytes (#{original.max_input_bytes})"
 
     alias NativeElixirPdfUtilities.Validators.ResourceBudgetValidator, as: Budget
 
-    assert {:error, {:resource_limit_exceeded, _}} =
-             NativeElixirPdfUtilities.Operation.run(__MODULE__, :nested_merge, fn ->
-               :ok = Budget.reserve(:max_input_bytes, original.max_input_bytes - 5, :limits)
-               Merge.merge(["bad", "bad"])
-             end)
+    merge_with_remaining = fn inputs, bytes ->
+      NativeElixirPdfUtilities.Operation.run(__MODULE__, :nested_merge, fn ->
+        :ok = Budget.reserve(:max_input_bytes, original.max_input_bytes - bytes, :limits)
+        Merge.merge(inputs)
+      end)
+    end
+
+    assert {:error, {:resource_limit_exceeded, nested}} =
+             merge_with_remaining.(["bad", "bad"], 5)
+
+    assert nested.message == "aggregate merge input bytes exceed remaining max_input_bytes (5)"
+
+    pdf = File.read!(Path.join(@fixture_directory, "classic-xref.pdf"))
+
+    assert {:ok, merged} = merge_with_remaining.([pdf, pdf], 2 * byte_size(pdf))
+
+    assert {:ok, %{pages: [_, _]}} = Reader.read_validated(merged)
   end
 
   test "merged page counts honor the shared page allowance" do
@@ -668,8 +683,8 @@ defmodule NativeElixirPdfUtilities.MergeGlobalStateTest do
     assert {:error, {:invalid_pdf_input, diagnostic}} = Merge.merge([pdf])
     assert diagnostic.stage == :page_tree
     assert diagnostic.reason == :invalid_pdf_input
-    assert diagnostic.source == "page 3"
-    assert diagnostic.message =~ "page 3 has a malformed effective MediaBox"
+    assert diagnostic.source == "page 1"
+    assert diagnostic.message =~ "page 1 has a malformed effective MediaBox"
   end
 
   test "rejects inputs without valid catalogs and page trees" do
@@ -850,8 +865,8 @@ defmodule NativeElixirPdfUtilities.MergeGlobalStateTest do
 
       assert {:error, {:invalid_pdf_input, diagnostic}} = Merge.merge([pdf])
       assert diagnostic.stage == :page_tree
-      assert diagnostic.source == "page 3"
-      assert diagnostic.message =~ "page 3 has malformed effective Resources"
+      assert diagnostic.source == "page 1"
+      assert diagnostic.message =~ "page 1 has malformed effective Resources"
     end
   end
 
@@ -875,8 +890,50 @@ defmodule NativeElixirPdfUtilities.MergeGlobalStateTest do
 
       assert {:error, {:invalid_pdf_input, diagnostic}} = Merge.merge([pdf])
       assert diagnostic.stage == :page_tree
-      assert diagnostic.source == "page 3"
+      assert diagnostic.source == "page 1"
       assert diagnostic.message =~ message
+    end
+  end
+
+  test "assembly locates sparse pages in the original input before selection or reordering" do
+    alias NativeElixirPdfUtilities.Transform
+
+    source = fn entry ->
+      merge_pdf([
+        {1, "<< /Type /Catalog /Pages 2 0 R /Dests << /end [17 0 R /Fit] >> >>"},
+        {2,
+         "<< /Type /Pages /Kids [42 0 R 17 0 R] /Count 2 /MediaBox [100 60 0 0] /Resources << /Marker /Tree >> >>"},
+        {17, "<< /Type /Page /Parent 2 0 R #{entry} >>"},
+        {42, "<< /Type /Page /Parent 2 0 R /CropBox [90 10 10 50] >>"}
+      ])
+    end
+
+    valid = source.("")
+
+    for {entry, key} <- [{"/MediaBox [0 0 /bad 60]", "MediaBox"}, {"/Resources 42", "Resources"}] do
+      invalid = source.(entry)
+
+      for {result, location} <- [
+            {Merge.merge([valid, invalid]), "merge input 2, page 2"},
+            {Transform.pick_pages(invalid, [2, 1]), "page 2"}
+          ] do
+        assert {:error, {:invalid_pdf_input, diagnostic}} = result
+        assert diagnostic.stage == :page_tree and diagnostic.reason == :invalid_pdf_input
+        assert diagnostic.source == location
+        assert diagnostic.message =~ "page 2" and diagnostic.message =~ key
+      end
+    end
+
+    assert {:ok, picked} = Transform.pick_pages(valid, [2])
+    assert {:ok, reordered} = Transform.pick_pages(valid, [2, 1])
+
+    for {pdf, count} <- [{picked, 1}, {reordered, 2}] do
+      assert {:ok, %{pages: [first | rest], catalog: catalog}} = Reader.read_validated(pdf)
+      assert length(rest) + 1 == count
+      assert catalog["Dests"]["end"] == [{:ref, first.ref}, {:name, "Fit"}]
+      assert first.resources == %{"Marker" => {:name, "Tree"}}
+      assert first.media_box == [0, 0, 100, 60]
+      assert first.crop_box == nil
     end
   end
 

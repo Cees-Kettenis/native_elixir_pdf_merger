@@ -6,10 +6,12 @@ defmodule NativeElixirPdfUtilities.PdfPageGeometryTest do
 
   test "page rebuilds reject invalid dimensions, scale and crop before writing" do
     for {page, property} <- [
-          {%{"MediaBox" => [0, 0, 0, 100]}, "MediaBox"},
-          {%{"MediaBox" => [10, 20, 9, 100]}, "MediaBox"},
-          {%{"CropBox" => [0, 20, 70, 20]}, "CropBox"},
+          {%{"MediaBox" => [0, 0, 0, 100]}, "zero-area effective MediaBox"},
+          {%{"MediaBox" => [10, 20, 9, 20.0]}, "zero-area effective MediaBox"},
+          {%{"MediaBox" => [4_294_967_296, 20, 9, 100]}, "MediaBox"},
+          {%{"CropBox" => [0, 20, 70, 20]}, "zero-area effective CropBox"},
           {%{"CropBox" => [100, 0, 200, 100]}, "effective page box"},
+          {%{"CropBox" => [200, 80, 110, 10]}, "CropBox and MediaBox do not overlap"},
           {%{"CropBox" => false}, "CropBox"},
           {%{"Rotate" => false}, "Rotate"},
           {%{"UserUnit" => 0}, "UserUnit"}
@@ -28,8 +30,53 @@ defmodule NativeElixirPdfUtilities.PdfPageGeometryTest do
         assert diagnostic.stage in [:page_tree, :geometry]
         assert diagnostic.message =~ property
         refute diagnostic.message =~ "stamp"
-        assert diagnostic.source in ["page 1", "page 3"]
+        assert diagnostic.source == "page 1"
       end
+    end
+  end
+
+  test "either diagonal of direct and inherited page boxes gives the same rotated crop" do
+    media = [[0, 0, 100, 60], [100, 0, 0, 60], [0, 60, 100, 0], [100, 60, 0, 0]]
+    crops = [[90, 10, 10, 70], [10, 70, 90, 10], [90, 70, 10, 10], [10, 10, 90, 70]]
+    font = %{"Subtype" => {:name, "Type1"}, "BaseFont" => {:name, "Helvetica"}}
+
+    page = %{
+      "UserUnit" => 2,
+      "Contents" => {:ref, {4, 0}},
+      "Resources" => %{"Font" => %{"F" => font}}
+    }
+
+    content = [{4, 0, {:stream, %{}, "1 0 0 rg 5 5 20 20 re f BT /F 10 Tf 30 35 Td (Box) Tj ET"}}]
+    canonical = %{"MediaBox" => hd(media), "CropBox" => List.last(crops), "Rotate" => 90}
+    reference = document(page, canonical, content)
+
+    assert {:ok, %{width: 100, height: 160, data: pixels}} =
+             Render.page(reference, 1, dpi: 72, format: :rgba)
+
+    for {box, crop} <- Enum.zip(media, crops), location <- [:direct, :inherited] do
+      boxes = %{"MediaBox" => box, "CropBox" => crop, "Rotate" => 90}
+
+      input =
+        case location do
+          :direct -> document(Map.merge(page, boxes), %{}, content)
+          :inherited -> document(page, boxes, content)
+        end
+
+      assert {:ok, merged} = Merge.merge([input])
+      assert {:ok, [split]} = Split.by_page(input)
+      assert {:ok, deleted} = Transform.delete_pages(input, [])
+      assert {:ok, rotated} = Transform.rotate_pages(input, 90)
+      assert {:ok, %{width: 160, height: 100}} = Render.page(rotated, 1, dpi: 72, format: :rgba)
+
+      for candidate <- [input, merged, split, deleted] do
+        assert {:ok, [%{width: 120.0, height: 200.0, rotation: 90}]} = Info.page_sizes(candidate)
+        assert {:ok, "Box"} = Text.extract(candidate, layout: false)
+        assert {:ok, %{data: ^pixels}} = Render.page(candidate, 1, dpi: 72, format: :rgba)
+      end
+
+      assert {:ok, %{pages: [rebuilt]}} = Reader.read_validated(merged)
+      assert rebuilt.media_box == canonical["MediaBox"]
+      assert rebuilt.crop_box == canonical["CropBox"]
     end
   end
 

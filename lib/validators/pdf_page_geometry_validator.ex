@@ -30,7 +30,7 @@ defmodule NativeElixirPdfUtilities.Validators.PdfPageGeometryValidator do
     end
   end
 
-  @doc "Measures a physical page. Visible geometry also retains the original CropBox for assembly."
+  @doc "Measures a physical page. Visible geometry also retains the unclipped CropBox for assembly."
   @spec prepare(map(), map(), pos_integer(), :media | :visible) :: result(map())
   def prepare(document, page, number, scope) do
     with {:ok, frame} <- frame(document, page, number),
@@ -169,9 +169,13 @@ defmodule NativeElixirPdfUtilities.Validators.PdfPageGeometryValidator do
 
   defp rectangle(document, value, name, number) do
     case PdfValidator.number_array(document, value, 4) do
-      {:ok, [left, bottom, right, top] = box} when left < right and bottom < top ->
+      {:ok, [x1, y1, x2, y2]} when x1 == x2 or y1 == y2 ->
+        invalid(number, "has a zero-area effective #{name}")
+
+      {:ok, [x1, y1, x2, y2] = box} ->
+        # Either diagonal may be given in either order (ISO 32000-1 §7.9.5).
         if Enum.all?(box, &match?({:ok, _}, PdfValidator.float_number(&1))),
-          do: {:ok, box},
+          do: {:ok, [min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)]},
           else: invalid(number, "has unrepresentable #{name} geometry")
 
       _ when is_nil(value) ->
@@ -208,7 +212,10 @@ defmodule NativeElixirPdfUtilities.Validators.PdfPageGeometryValidator do
 
     cond do
       left >= right or bottom >= top ->
-        invalid(number, "has an invalid effective page box")
+        invalid(
+          number,
+          "has an invalid effective page box because CropBox and MediaBox do not overlap in area"
+        )
 
       width <= 0 or height <= 0 or not PdfValidator.valid_number?(width) or
           not PdfValidator.valid_number?(height) ->
