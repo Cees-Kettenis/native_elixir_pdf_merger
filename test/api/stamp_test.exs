@@ -89,6 +89,60 @@ defmodule NativeElixirPdfUtilities.StampTest do
     end
   end
 
+  test "generated stamps preserve limits during font selection, fitting and positioning" do
+    target =
+      pdf([
+        {1, "<< /Type /Catalog /Pages 2 0 R >>"},
+        {2, "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 120 64] >>"},
+        {3, "<< /Type /Page /Parent 2 0 R /Resources << >> >>"}
+      ])
+
+    defaults = Limits.effective()
+
+    for {operation, prepare, stamp} <- [
+          {:stamp_text, &StampValidator.prepare_text(&1, "Here", [], :text),
+           fn -> Stamp.text(target, "Here") end},
+          {:watermark, &StampValidator.prepare_text(&1, "Here", [], :watermark),
+           fn -> Stamp.watermark(target, "Here") end},
+          {:page_numbers, &StampValidator.prepare_page_numbers(&1, []),
+           fn -> Stamp.page_numbers(target) end}
+        ] do
+      assert {:ok, _} = stamp.()
+
+      plan = fn ->
+        assert {:ok, context} = Reader.read_validated(target)
+        read_entries = ResourceBudgetValidator.snapshot().max_entries
+        assert {:ok, _} = prepare.(context)
+        cost = ResourceBudgetValidator.snapshot()
+        {read_entries, cost.max_entries, cost.max_work}
+      end
+
+      {read_entries, entries, work} = Operation.run(__MODULE__, :measure_stamp, plan)
+
+      for {key, cap, stage} <- [
+            {:max_entries, read_entries, :font},
+            {:max_entries, entries - 1, :font},
+            {:max_work, work - 1, :layout}
+          ] do
+        Limits.install(Map.put(defaults, key, cap))
+
+        assert {:error, {:resource_limit_exceeded, diagnostic}} = stamp.()
+        assert diagnostic.reason == :resource_limit_exceeded
+        assert diagnostic.module == Stamp and diagnostic.operation == operation
+        assert diagnostic.stage == stage and diagnostic.message =~ Atom.to_string(key)
+
+        if {key, cap} != {:max_entries, read_entries},
+          do: assert(diagnostic.source == "DejaVu Sans")
+      end
+
+      Limits.install(%{defaults | max_entries: entries, max_work: work})
+      assert {^read_entries, ^entries, ^work} = Operation.run(__MODULE__, :measure_stamp, plan)
+      Limits.install(defaults)
+      assert {:ok, stamped} = stamp.()
+      assert {:ok, 1} = Info.page_count(stamped)
+    end
+  end
+
   test "tiny and excessive page scales return stamp geometry diagnostics" do
     pdf = one_page_pdf("Original", {200, 100})
     assert {:ok, context} = Reader.read_validated(pdf)

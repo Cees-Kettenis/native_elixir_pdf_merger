@@ -1,11 +1,16 @@
 defmodule NativeElixirPdfUtilities.HtmlToPdf.FileArtwork do
   @moduledoc false
   alias NativeElixirPdfUtilities.HtmlToPdf.Font
-  alias NativeElixirPdfUtilities.Validators.{HtmlValidator, HtmlFileValidator}
+  alias NativeElixirPdfUtilities.Validators.{FontValidator, HtmlValidator, HtmlFileValidator}
 
   @doc false
-  @spec boxes(map(), number(), number(), number(), number()) :: [map()]
+  @spec boxes(map(), number(), number(), number(), number()) ::
+          [map()] | {:error, {atom(), map()}}
   def boxes(style, x, y, width, height) do
+    FontValidator.with_measurement_budget(fn -> paint_control(style, x, y, width, height) end)
+  end
+
+  defp paint_control(style, x, y, width, height) do
     display = style._file_display
     border = style.border_widths
     padding = style.padding

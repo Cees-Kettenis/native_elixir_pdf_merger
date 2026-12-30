@@ -3,7 +3,7 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
   import Bitwise
   alias NativeElixirPdfUtilities.{Diagnostics, Limits}
   alias NativeElixirPdfUtilities.HtmlToPdf.{Font, UnicodeGrapheme}
-  alias NativeElixirPdfUtilities.Validators.{HtmlValidator, InfoValidator}
+  alias NativeElixirPdfUtilities.Validators.{FontValidator, HtmlValidator, InfoValidator}
   alias NativeElixirPdfUtilities.Validators.IncrementalValidator
   alias NativeElixirPdfUtilities.Validators.PdfVersionValidator
   alias NativeElixirPdfUtilities.Validators.PdfAnnotationValidator
@@ -1312,31 +1312,33 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
   end
 
   defp prepare_appearances(field, value, operation, appearance) do
-    if operation == :flatten or field.type in [:checkbox, :radio] do
-      {:ok, []}
-    else
-      if field.type == :choice and (field.flags &&& 131_072) == 0 do
+    cond do
+      operation == :flatten or field.type in [:checkbox, :radio] ->
+        {:ok, []}
+
+      field.type == :choice and (field.flags &&& 131_072) == 0 ->
         prepare_list_box_appearances(field, value, appearance)
-      else
-        if appearance == :source and not comb?(field) and not editable_choice?(field) and
-             Enum.all?(field.widgets, &(not is_nil(&1.source_editor) and &1.rotation == 0)) do
-          Enum.reduce_while(field.widgets, {:ok, []}, fn widget, {:ok, frames} ->
-            case NativeElixirPdfUtilities.Validators.FormAppearanceValidator.appearance(
-                   field,
-                   widget.source_editor,
-                   value
-                 ) do
-              {:ok, frame} -> {:cont, {:ok, [frame | frames]}}
-              error -> {:halt, error}
-            end
-          end)
-          |> case do
-            {:ok, frames} -> {:ok, Enum.reverse(frames)}
-            error -> error
+
+      appearance == :source and not comb?(field) and not editable_choice?(field) and
+          Enum.all?(field.widgets, &(not is_nil(&1.source_editor) and &1.rotation == 0)) ->
+        Enum.reduce_while(field.widgets, {:ok, []}, fn widget, {:ok, frames} ->
+          case NativeElixirPdfUtilities.Validators.FormAppearanceValidator.appearance(
+                 field,
+                 widget.source_editor,
+                 value
+               ) do
+            {:ok, frame} -> {:cont, {:ok, [frame | frames]}}
+            error -> {:halt, error}
           end
-        else
-          with {:ok, registry} <- Font.load_registry(system_font_discovery: false),
-               {:ok, _, font} <- Font.resolve("DejaVu Sans", 400, :normal, registry) do
+        end)
+        |> case do
+          {:ok, frames} -> {:ok, Enum.reverse(frames)}
+          error -> error
+        end
+
+      true ->
+        FontValidator.with_measurement_budget(fn ->
+          with {:ok, font} <- bundled_appearance_font() do
             field.widgets
             |> Enum.reduce_while({:ok, []}, fn widget, {:ok, pages} ->
               {width, height} = appearance_size(widget)
@@ -1414,17 +1416,23 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
               {:ok, pages} -> {:ok, Enum.reverse(pages)}
               failure -> failure
             end
-          else
-            _ -> error(:unsupported_form, "bundled appearance font could not be loaded")
           end
-        end
-      end
+        end)
+    end
+  end
+
+  defp bundled_appearance_font do
+    with {:ok, registry} <- Font.load_registry(system_font_discovery: false),
+         {:ok, _, font} <- Font.resolve("DejaVu Sans", 400, :normal, registry) do
+      {:ok, font}
+    else
+      {:error, {:resource_limit_exceeded, _}} = failure -> failure
+      _ -> error(:unsupported_form, "bundled appearance font could not be loaded")
     end
   end
 
   defp prepare_list_box_appearances(field, value, appearance) do
-    with {:ok, registry} <- Font.load_registry(system_font_discovery: false),
-         {:ok, _, font} <- Font.resolve("DejaVu Sans", 400, :normal, registry) do
+    with {:ok, font} <- bundled_appearance_font() do
       Enum.reduce_while(field.widgets, {:ok, []}, fn widget, {:ok, frames} ->
         source? =
           appearance == :source and not is_nil(widget.source_editor) and widget.rotation == 0

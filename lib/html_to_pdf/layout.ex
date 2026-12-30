@@ -930,33 +930,35 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Layout do
   @doc "Paints canonically validated closed editor text using the ordinary inline line, glyph and clipping geometry."
   @spec paint_source_editor([map()], map(), map()) :: {:ok, map()} | {:error, {atom(), map()}}
   def paint_source_editor(nodes, style, editor) do
-    with {:ok, editor} <-
-           NativeElixirPdfUtilities.Validators.FormAppearanceValidator.prepare_paint(
-             nodes,
-             style,
-             editor
-           ),
-         {:ok, runs} <- inline_runs(nodes, style),
-         {boxes, _height} =
-           inline_text_boxes(runs, style, editor.x, editor.top, editor.clip.width, %{}),
-         boxes =
-           Enum.filter(boxes, fn box ->
-             {top, bottom} = PageGeometry.box_vertical_bounds(box)
-             top > editor.clip.y and bottom < editor.clip.y + editor.clip.height
-           end),
-         boxes = Enum.map(boxes, &Map.put(&1, :clip, editor.clip)),
-         frame = %{size: editor.size, boxes: boxes},
-         frame =
-           if(
-             editor.origin.x == 0 and editor.origin.y == 0 and
-               {editor.origin.width, editor.origin.height} == editor.size,
-             do: frame,
-             else: Map.put(frame, :paint_frame, editor.origin)
-           ),
-         {:ok, _} <-
-           NativeElixirPdfUtilities.Validators.WriterValidator.prepare_appearances([frame], 1) do
-      {:ok, frame}
-    end
+    NativeElixirPdfUtilities.Validators.FontValidator.with_measurement_budget(fn ->
+      with {:ok, editor} <-
+             NativeElixirPdfUtilities.Validators.FormAppearanceValidator.prepare_paint(
+               nodes,
+               style,
+               editor
+             ),
+           {:ok, runs} <- inline_runs(nodes, style),
+           {boxes, _height} =
+             inline_text_boxes(runs, style, editor.x, editor.top, editor.clip.width, %{}),
+           boxes =
+             Enum.filter(boxes, fn box ->
+               {top, bottom} = PageGeometry.box_vertical_bounds(box)
+               top > editor.clip.y and bottom < editor.clip.y + editor.clip.height
+             end),
+           boxes = Enum.map(boxes, &Map.put(&1, :clip, editor.clip)),
+           frame = %{size: editor.size, boxes: boxes},
+           frame =
+             if(
+               editor.origin.x == 0 and editor.origin.y == 0 and
+                 {editor.origin.width, editor.origin.height} == editor.size,
+               do: frame,
+               else: Map.put(frame, :paint_frame, editor.origin)
+             ),
+           {:ok, _} <-
+             NativeElixirPdfUtilities.Validators.WriterValidator.prepare_appearances([frame], 1) do
+        {:ok, frame}
+      end
+    end)
   end
 
   # The same inline run, intrinsic sizing, atomic baseline and paint helpers are

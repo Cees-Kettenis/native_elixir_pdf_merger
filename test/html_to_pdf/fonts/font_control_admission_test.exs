@@ -142,5 +142,10 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.FontControlAdmissionTest do
     assert is_number(Font.css_text_width("H", font, 15))
     broken = %{font | data: FontFixture.rebuild(data, %{"CBLC" => <<>>})}
     assert {:error, {:invalid_font, %{operation: :text_width}}} = Font.text_width("H", broken, 15)
+
+    assert {:error, {:invalid_font, %{stage: :font}}} =
+             NativeElixirPdfUtilities.Validators.FontValidator.with_measurement_budget(fn ->
+               Font.text_width("H", broken, 15) + 1
+             end)
   end
 end

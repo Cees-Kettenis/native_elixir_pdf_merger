@@ -7,6 +7,7 @@ defmodule NativeElixirPdfUtilities.Validators.StampValidator do
   alias NativeElixirPdfUtilities.Pdf.Reader
   alias NativeElixirPdfUtilities.Pdf.ObjectMapping
   alias NativeElixirPdfUtilities.Validators.CollectionValidator
+  alias NativeElixirPdfUtilities.Validators.FontValidator
   alias NativeElixirPdfUtilities.Validators.OptionalContentValidator
   alias NativeElixirPdfUtilities.Validators.ProtectionValidator
   alias NativeElixirPdfUtilities.Validators.PdfColorValidator
@@ -420,6 +421,9 @@ defmodule NativeElixirPdfUtilities.Validators.StampValidator do
              true <- Enum.all?(texts, &Font.covers_shaping_input?(font_face, &1)) do
           {:ok, font_face}
         else
+          {:error, {:resource_limit_exceeded, _}} = error ->
+            error
+
           false ->
             error(
               :font,
@@ -497,11 +501,10 @@ defmodule NativeElixirPdfUtilities.Validators.StampValidator do
   end
 
   defp text_appearances(target_pages, texts, font_face, settings) do
-    appearances =
-      Enum.zip(target_pages, texts)
-      |> Enum.map(fn {page, text} -> text_appearance(page, text, font_face, settings) end)
-
-    {:ok, appearances}
+    FontValidator.with_measurement_budget(fn ->
+      {:ok, Enum.zip_with(target_pages, texts, &text_appearance(&1, &2, font_face, settings))}
+    end)
+    |> Diagnostics.with_source(font_face.family)
   end
 
   defp text_appearance(page, text, font_face, settings) do

@@ -397,6 +397,25 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.FontLimitsTest do
     end
   end
 
+  test "font-relative CSS units report the measurement limit before checking geometry" do
+    alias NativeElixirPdfUtilities.TestSupport.ResourceBudget
+    alias NativeElixirPdfUtilities.Validators.SourceSizeValidator
+
+    limits = Limits.effective()
+    assert {:ok, registry} = Font.load_registry(system_font_discovery: false)
+    assert {:ok, _, font} = Font.resolve("DejaVu Sans", 400, :normal, registry)
+    measure = fn -> SourceSizeValidator.prepare_font_metrics(font, 12, 15) end
+    assert {{:ok, metrics}, entries} = ResourceBudget.measure(:max_entries, measure)
+    assert is_number(metrics.ch) and entries > 1
+
+    Limits.install(%{limits | max_entries: entries - 1})
+    assert {:error, {:resource_limit_exceeded, diagnostic}} = measure.()
+    assert diagnostic.stage == :font and diagnostic.reason == :resource_limit_exceeded
+    assert diagnostic.message =~ "max_entries"
+    Limits.install(%{limits | max_entries: entries})
+    assert {:ok, ^metrics} = measure.()
+  end
+
   test "text ink uses font design units while authored dimensions retain their limits" do
     limits = Limits.effective()
     opts = [system_font_discovery: false, page_size: {240, 160}, margin: 5]

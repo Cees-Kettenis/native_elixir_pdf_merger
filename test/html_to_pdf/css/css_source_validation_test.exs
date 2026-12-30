@@ -309,6 +309,68 @@ defmodule NativeElixirPdfUtilities.Validators.CssSourceValidationGlobalStateTest
     assert diagnostic.reason == :resource_limit_exceeded
   end
 
+  test "standalone native control measurements preserve the failing work budget" do
+    alias NativeElixirPdfUtilities.HtmlToPdf.FileArtwork
+    alias NativeElixirPdfUtilities.TestSupport.{Paths, ResourceBudget}
+    alias NativeElixirPdfUtilities.Validators.{HtmlFormValidator, HtmlTemporalValidator}
+
+    fonts = [%{family: "Arial", path: Paths.project("priv/fonts/dejavu/DejaVuSans.ttf")}]
+    assert {:ok, dom} = HtmlParser.parse_detailed("<input type=file><input type=date>")
+
+    assert {:ok, %{children: [file, date]}} =
+             Style.compute_detailed(dom, Keyword.merge(@opts, fonts: fonts, forms: :static))
+
+    style = file.style
+    hidden = Map.merge(style, %{content_visibility: :hidden, display: :block, width: :auto})
+    control = date.style._form_control
+    limits = Limits.effective()
+
+    for measure <- [
+          fn ->
+            HtmlFileValidator.prepare_display(
+              style,
+              style._file_control.initial_state,
+              style._file_display.button_face
+            )
+          end,
+          fn -> HtmlFileValidator.filename_parts(style, 38) end,
+          fn -> FileArtwork.boxes(style, 0, 0, 120, 24) end,
+          fn -> HtmlFormValidator.prepare_skipped_input_style(file, hidden, []) end,
+          fn ->
+            HtmlTemporalValidator.prepare_display(
+              date.style,
+              control.initial_state,
+              control.attributes,
+              :static
+            )
+          end
+        ] do
+      Limits.install(limits)
+      {result, work} = ResourceBudget.measure(:max_work, measure)
+      refute match?({:error, _}, result)
+      assert work > 1
+      Limits.install(%{limits | max_work: work - 1})
+      assert {:error, {:resource_limit_exceeded, diagnostic}} = measure.()
+      assert diagnostic.stage == :layout and diagnostic.reason == :resource_limit_exceeded
+      assert diagnostic.message =~ "max_work"
+      Limits.install(%{limits | max_work: work})
+      assert ^result = measure.()
+    end
+  end
+
+  test "a skipped image reports an oversized authored dimension" do
+    alias NativeElixirPdfUtilities.Validators.HtmlFormValidator
+    node = %{tag: "input", attributes: %{"type" => "image", "width" => "1001"}}
+    style = %{content_visibility: :hidden, display: :block}
+    Limits.install(%{Limits.effective() | max_numeric_magnitude: 1000})
+
+    assert {:error, {:resource_limit_exceeded, diagnostic}} =
+             HtmlFormValidator.prepare_skipped_input_style(node, style, [])
+
+    assert diagnostic.stage == :style and diagnostic.source == "width=1001"
+    assert diagnostic.message =~ "max_numeric_magnitude"
+  end
+
   test "symbolic source numeric-token ceilings preserve the authored failure location" do
     css = "font-size:123pt"
 

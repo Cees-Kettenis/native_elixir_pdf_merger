@@ -18,6 +18,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
   alias NativeElixirPdfUtilities.Pdf.InfoCodec
   alias NativeElixirPdfUtilities.Pdf.OutlineBuilder
   alias NativeElixirPdfUtilities.Limits
+  alias NativeElixirPdfUtilities.Validators.FontValidator
   alias NativeElixirPdfUtilities.Validators.HtmlValidator
   alias NativeElixirPdfUtilities.Validators.WriterValidator
 
@@ -171,7 +172,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
           {:ok, binary()} | {:error, {error_reason(), Diagnostics.diagnostic()}}
   def write_pages(pages, opts) do
     Font.with_measurement_cache(fn ->
-      HtmlValidator.with_render_budget(fn ->
+      with_writer_measurements(fn ->
         with {:ok, context} <-
                NativeElixirPdfUtilities.HtmlToPdf.CssEffectScene.prepare_writer(pages, opts),
              {:ok, encryption} <-
@@ -217,6 +218,19 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
     end)
   end
 
+  defp with_writer_measurements(fun) do
+    case FontValidator.with_measurement_budget(fun) do
+      {:error, {:resource_limit_exceeded, %{stage: stage} = diagnostic}}
+      when stage in [:font, :layout] ->
+        {:error,
+         {:resource_limit_exceeded,
+          Map.merge(diagnostic, %{operation: :write_pdf, module: __MODULE__})}}
+
+      result ->
+        result
+    end
+  end
+
   defp write_controls(pdf, controls) do
     case controls do
       [] ->
@@ -251,7 +265,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
           | {:error, {atom(), Diagnostics.diagnostic()}}
   def appearance_objects(frames, first_object_id, opts \\ []) do
     Font.with_measurement_cache(fn ->
-      HtmlValidator.with_render_budget(fn ->
+      with_writer_measurements(fn ->
         with {:ok, context} <- WriterValidator.prepare_appearances(frames, first_object_id, opts),
              {:ok, context} <-
                NativeElixirPdfUtilities.Validators.ColorFontValidator.prepare(context, []),
@@ -3163,56 +3177,54 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
   end
 
   defp subset_font_resources(resources, subset?) do
-    NativeElixirPdfUtilities.Validators.FontValidator.with_budget(fn ->
-      Enum.reduce_while(resources, {:ok, %{}}, fn {key, resource}, {:ok, prepared} ->
-        case Map.get(resource, :font_face) do
-          %{type: :embedded} = font ->
-            glyph_ids = resource.encoding.cid_to_gid |> Map.values() |> Enum.uniq() |> Enum.sort()
+    Enum.reduce_while(resources, {:ok, %{}}, fn {key, resource}, {:ok, prepared} ->
+      case Map.get(resource, :font_face) do
+        %{type: :embedded} = font ->
+          glyph_ids = resource.encoding.cid_to_gid |> Map.values() |> Enum.uniq() |> Enum.sort()
 
-            {result, resource} =
-              case font.data do
-                <<"OTTO", _::binary>> ->
-                  {NativeElixirPdfUtilities.HtmlToPdf.Font.Cff.subset(font, glyph_ids, subset?),
-                   Map.put(resource, :outline_format, :cff)}
+          {result, resource} =
+            case font.data do
+              <<"OTTO", _::binary>> ->
+                {NativeElixirPdfUtilities.HtmlToPdf.Font.Cff.subset(font, glyph_ids, subset?),
+                 Map.put(resource, :outline_format, :cff)}
 
-                _ ->
-                  result =
-                    if subset?, do: TrueTypeSubset.subset(font, glyph_ids), else: {:ok, font.data}
+              _ ->
+                result =
+                  if subset?, do: TrueTypeSubset.subset(font, glyph_ids), else: {:ok, font.data}
 
-                  result =
-                    case result do
-                      {:ok, data} -> {:ok, data, data != font.data}
-                      error -> error
-                    end
+                result =
+                  case result do
+                    {:ok, data} -> {:ok, data, data != font.data}
+                    error -> error
+                  end
 
-                  {result, resource}
-              end
-
-            case result do
-              {:ok, data, _subsetted?} when data == font.data ->
-                {:cont, {:ok, Map.put(prepared, key, resource)}}
-
-              {:ok, data, subsetted?} ->
-                digest = :crypto.hash(:sha256, :erlang.term_to_binary({font.id, glyph_ids}))
-
-                prefix =
-                  for <<byte <- binary_part(digest, 0, 6)>>, into: "", do: <<?A + rem(byte, 26)>>
-
-                resource =
-                  if subsetted?,
-                    do: %{resource | pdf_name: prefix <> "+" <> resource.pdf_name},
-                    else: resource
-
-                {:cont, {:ok, Map.put(prepared, key, Map.put(resource, :font_file_data, data))}}
-
-              {:error, _reason} = error ->
-                {:halt, error}
+                {result, resource}
             end
 
-          _ ->
-            {:cont, {:ok, Map.put(prepared, key, resource)}}
-        end
-      end)
+          case result do
+            {:ok, data, _subsetted?} when data == font.data ->
+              {:cont, {:ok, Map.put(prepared, key, resource)}}
+
+            {:ok, data, subsetted?} ->
+              digest = :crypto.hash(:sha256, :erlang.term_to_binary({font.id, glyph_ids}))
+
+              prefix =
+                for <<byte <- binary_part(digest, 0, 6)>>, into: "", do: <<?A + rem(byte, 26)>>
+
+              resource =
+                if subsetted?,
+                  do: %{resource | pdf_name: prefix <> "+" <> resource.pdf_name},
+                  else: resource
+
+              {:cont, {:ok, Map.put(prepared, key, Map.put(resource, :font_file_data, data))}}
+
+            {:error, _reason} = error ->
+              {:halt, error}
+          end
+
+        _ ->
+          {:cont, {:ok, Map.put(prepared, key, resource)}}
+      end
     end)
   end
 

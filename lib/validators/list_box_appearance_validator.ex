@@ -4,6 +4,7 @@ defmodule NativeElixirPdfUtilities.Validators.ListBoxAppearanceValidator do
   alias NativeElixirPdfUtilities.HtmlToPdf.{Font, FontFallback, Layout, ScrollbarPainter}
 
   alias NativeElixirPdfUtilities.Validators.{
+    FontValidator,
     FormAppearanceValidator,
     FormInspectionValidator,
     HtmlValidator,
@@ -396,45 +397,52 @@ defmodule NativeElixirPdfUtilities.Validators.ListBoxAppearanceValidator do
     if source? do
       {:ok, Map.put(editor, :listbox, model)}
     else
-      rows =
-        Enum.map(model.rows, fn row ->
-          size =
-            min(
-              12.0,
+      FontValidator.with_measurement_budget(fn ->
+        rows =
+          Enum.map(model.rows, fn row ->
+            size =
               min(
-                max(row.height - 0.75, 0.0) / 1.2,
-                max(row.width - row.text_x, 0.0) /
-                  max(Font.text_width(row.label, font, 1.0), 0.001)
+                12.0,
+                min(
+                  max(row.height - 0.75, 0.0) / 1.2,
+                  max(row.width - row.text_x, 0.0) /
+                    max(Font.text_width(row.label, font, 1.0), 0.001)
+                )
               )
-            )
 
-          Map.merge(row, %{
-            font_size: size,
-            line_height: size * 1.2,
-            letter_spacing: 0.0,
-            color: {0, 0, 0},
-            family: font.family,
-            weight: font.weight,
-            style: font.style,
-            text_top: 0.0,
-            text_x:
-              case Map.get(field.effective, "Q", 0) do
-                1 -> max((row.width - Font.text_width(row.label, font, size)) / 2, 0.0)
-                2 -> max(row.width - Font.text_width(row.label, font, size), 0.0)
-                _ -> row.text_x
-              end
-          })
-        end)
+            Map.merge(row, %{
+              font_size: size,
+              line_height: size * 1.2,
+              letter_spacing: 0.0,
+              color: {0, 0, 0},
+              family: font.family,
+              weight: font.weight,
+              style: font.style,
+              text_top: 0.0,
+              text_x:
+                case Map.get(field.effective, "Q", 0) do
+                  1 -> max((row.width - Font.text_width(row.label, font, size)) / 2, 0.0)
+                  2 -> max(row.width - Font.text_width(row.label, font, size), 0.0)
+                  _ -> row.text_x
+                end
+            })
+          end)
 
-      if editor.clip.width > 0 and editor.clip.height > 0 and Enum.all?(rows, &(&1.font_size > 0)),
-        do: {:ok, Map.put(editor, :listbox, %{rows: rows})},
-        else: invalid()
+        if editor.clip.width > 0 and editor.clip.height > 0 and
+             Enum.all?(rows, &(&1.font_size > 0)),
+           do: {:ok, Map.put(editor, :listbox, %{rows: rows})},
+           else: invalid()
+      end)
     end
   end
 
   @doc false
   @spec appearance(map(), map(), term()) :: {:ok, map()} | {:error, {atom(), map()}}
   def appearance(field, editor, value) do
+    FontValidator.with_measurement_budget(fn -> paint_rows(field, editor, value) end)
+  end
+
+  defp paint_rows(field, editor, value) do
     rows = editor.listbox.rows
     selected = MapSet.new(List.wrap(value))
     choices = List.to_tuple(field.choices)

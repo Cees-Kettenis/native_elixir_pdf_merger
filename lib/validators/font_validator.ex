@@ -799,6 +799,21 @@ defmodule NativeElixirPdfUtilities.Validators.FontValidator do
     end)
   end
 
+  @doc """
+  Runs a text consumer with both font and layout charges in scope.
+
+  A standalone measurement returns a diagnostic on failure. Inside this scope
+  the failure unwinds the consumer before it uses a width or a glyph list.
+  """
+  @spec with_measurement_budget((-> result)) ::
+          result | {:error, {atom(), Diagnostics.diagnostic()}}
+        when result: term()
+  def with_measurement_budget(fun) do
+    with_budget(fn ->
+      NativeElixirPdfUtilities.Validators.HtmlValidator.with_render_budget(fun)
+    end)
+  end
+
   @doc false
   @spec with_budget((-> result)) :: result | {:error, {atom(), Diagnostics.diagnostic()}}
         when result: term()

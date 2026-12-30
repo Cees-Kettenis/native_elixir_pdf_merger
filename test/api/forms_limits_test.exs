@@ -1,7 +1,13 @@
 defmodule NativeElixirPdfUtilities.FormsLimitsTest do
   use ExUnit.Case, async: false
   alias NativeElixirPdfUtilities.{Forms, HtmlToPdf, Limits}
+  alias NativeElixirPdfUtilities.HtmlToPdf.{Font, FontCache}
   alias NativeElixirPdfUtilities.Pdf.{Reader, IncrementalWriter}
+  alias NativeElixirPdfUtilities.TestSupport.ResourceBudget
+  alias NativeElixirPdfUtilities.Validators.FormValidator
+
+  @text_field "<input name=x value=ABC>"
+  @list_box "<select name=x size=3><option>One</option><option>Two</option></select>"
 
   setup do
     limits = Limits.effective()
@@ -21,6 +27,92 @@ defmodule NativeElixirPdfUtilities.FormsLimitsTest do
     assert {:ok, _} = Forms.fill(pdf, %{"a" => "ab"})
     Limits.install(Map.put(Limits.effective(), :max_entries, 1))
     assert {:error, {:resource_limit_exceeded, _}} = HtmlToPdf.render("<div><input><input></div>")
+  end
+
+  test "a cold appearance font that exceeds the remaining work is a resource failure" do
+    assert {:ok, pdf} = HtmlToPdf.render(@text_field, system_font_discovery: false)
+
+    assert {{:ok, [_]}, read_work} =
+             ResourceBudget.measure_operation(:max_work, fn -> Forms.fields(pdf) end)
+
+    :sys.replace_state(FontCache, fn state ->
+      :ets.delete_all_objects(state.table)
+      %{state | sizes: %{}}
+    end)
+
+    limits = Limits.effective()
+    Limits.install(%{limits | max_work: read_work})
+    assert_fill_limit(fn -> Forms.fill(pdf, %{"x" => "New"}) end, :max_work, :font)
+
+    Limits.install(limits)
+    assert {:ok, _} = Forms.fill(pdf, %{"x" => "New"})
+  end
+
+  test "fitting a text line or list row stops when its first width exceeds the work budget" do
+    limits = Limits.effective()
+
+    for {html, value, label} <- [{@text_field, "New", "New"}, {@list_box, "Two", "One"}] do
+      assert {:ok, pdf} = HtmlToPdf.render(html, system_font_discovery: false)
+      fill = fn -> Forms.fill(pdf, %{"x" => value}) end
+      assert {:ok, filled} = fill.()
+
+      assert {width, work} =
+               ResourceBudget.measure_operation(:max_work, fn ->
+                 {:ok, [_]} = Forms.fields(pdf)
+                 {:ok, registry} = Font.load_registry(system_font_discovery: false)
+                 {:ok, _, font} = Font.resolve("DejaVu Sans", 400, :normal, registry)
+                 Font.text_width(label, font, 1.0)
+               end)
+
+      assert is_number(width) and width > 0
+      Limits.install(%{limits | max_work: work - 1})
+      assert_fill_limit(fill, :max_work, :layout)
+      Limits.install(limits)
+      assert {:ok, ^filled} = fill.()
+    end
+  end
+
+  test "source text and list scrollbar layout return field diagnostics at the preparation boundary" do
+    limits = Limits.effective()
+
+    for {html, value, appearance, key} <- [
+          {@text_field, "New", :source, :max_work},
+          {@list_box, "Two", :fit, :max_entries}
+        ] do
+      assert {:ok, pdf} = HtmlToPdf.render(html, system_font_discovery: false)
+      values = %{"x" => value}
+      fill = fn -> Forms.fill(pdf, values, appearance: appearance) end
+      assert {:ok, _} = fill.()
+
+      assert {{:ok, _}, cost} =
+               ResourceBudget.measure_operation(key, fn ->
+                 {:ok, context} = Reader.read_context(pdf, nil)
+                 {:ok, form} = FormValidator.inspect_document(context)
+
+                 FormValidator.prepare_write(
+                   context,
+                   form,
+                   values,
+                   %{appearance: appearance},
+                   :fill
+                 )
+               end)
+
+      Limits.install(Map.put(limits, key, cost - 1))
+      assert_fill_limit(fill, key, :layout)
+      Limits.install(limits)
+      assert {{:ok, filled}, total} = ResourceBudget.measure_operation(key, fill)
+      Limits.install(Map.put(limits, key, total))
+      assert {:ok, ^filled} = fill.()
+      Limits.install(limits)
+    end
+  end
+
+  defp assert_fill_limit(fill, limit, stage) do
+    assert {:error, {:resource_limit_exceeded, diagnostic}} = fill.()
+    assert diagnostic.reason == :resource_limit_exceeded and diagnostic.stage == stage
+    assert diagnostic.module == Forms and diagnostic.operation == :fill
+    assert diagnostic.source == "x" and diagnostic.message =~ Atom.to_string(limit)
   end
 
   test "fill and flatten each enforce the PDF byte limit on their revision" do

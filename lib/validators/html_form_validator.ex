@@ -2,6 +2,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
   @moduledoc false
   alias NativeElixirPdfUtilities.{Diagnostics, Limits}
   alias NativeElixirPdfUtilities.HtmlToPdf.{DrawingGeometry, PageGeometry}
+  alias NativeElixirPdfUtilities.Validators.FontValidator
   alias NativeElixirPdfUtilities.Validators.HtmlValidator
   alias NativeElixirPdfUtilities.Validators.HtmlTemporalValidator
 
@@ -561,99 +562,108 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
   end
 
   @doc "Resolves skipped initial input intrinsic dimensions without preparing internal artwork."
-  @spec prepare_skipped_input_style(map(), map(), [{String.t(), String.t()}]) :: map()
+  @spec prepare_skipped_input_style(map(), map(), [{String.t(), String.t()}]) ::
+          map() | {:error, {atom(), map()}}
   def prepare_skipped_input_style(node, style, declarations) do
     if node.tag == "input" and Map.get(node, :namespace, :html) == :html and
          Map.get(style, :content_visibility) == :hidden and
          Map.get(style, :display) not in [:inline, :contents, :none] do
-      attributes = initial_control_attributes(node)
-      kind = HtmlValidator.input_type(Map.get(attributes, "type", "text"))
+      FontValidator.with_measurement_budget(fn ->
+        skipped_input_geometry(node, style, declarations)
+      end)
+    else
+      style
+    end
+  end
 
-      properties =
-        MapSet.new(
-          declarations,
-          &elem(NativeElixirPdfUtilities.Validators.CssValueValidator.declaration_pair(&1), 0)
-        )
+  defp skipped_input_geometry(node, style, declarations) do
+    attributes = initial_control_attributes(node)
+    kind = HtmlValidator.input_type(Map.get(attributes, "type", "text"))
 
-      style =
-        case kind do
-          kind when kind in ~w(date month week time datetime-local) ->
-            Enum.reduce([:width, :height], style, fn key, result ->
-              if result[key] in [nil, :auto], do: Map.put(result, key, 0.0), else: result
-            end)
+    properties =
+      MapSet.new(
+        declarations,
+        &elem(NativeElixirPdfUtilities.Validators.CssValueValidator.declaration_pair(&1), 0)
+      )
 
-          "range" ->
-            if style.height in [nil, :auto] or not MapSet.member?(properties, "height"),
-              do: Map.put(style, :height, 0.0),
-              else: style
+    style =
+      case kind do
+        kind when kind in ~w(date month week time datetime-local) ->
+          Enum.reduce([:width, :height], style, fn key, result ->
+            if result[key] in [nil, :auto], do: Map.put(result, key, 0.0), else: result
+          end)
 
-          "file" ->
-            style =
-              if style.width in [nil, :auto] do
-                size = Float.floor(style.font_size / 0.75 * 64) / 64 * 0.75
+        "range" ->
+          if style.height in [nil, :auto] or not MapSet.member?(properties, "height"),
+            do: Map.put(style, :height, 0.0),
+            else: style
 
-                width =
-                  Float.ceil(
-                    34 *
-                      NativeElixirPdfUtilities.HtmlToPdf.Font.text_width(
-                        "0",
-                        style.font_face,
-                        size,
-                        style.letter_spacing
-                      ) / 0.75
-                  ) * 0.75
+        "file" ->
+          style =
+            if style.width in [nil, :auto] do
+              size = Float.floor(style.font_size / 0.75 * 64) / 64 * 0.75
 
-                HtmlValidator.check_render_resource(:max_numeric_magnitude, width, :style)
-                Map.put(style, :width, width)
-              else
-                style
-              end
+              width =
+                Float.ceil(
+                  34 *
+                    NativeElixirPdfUtilities.HtmlToPdf.Font.text_width(
+                      "0",
+                      style.font_face,
+                      size,
+                      style.letter_spacing
+                    ) / 0.75
+                ) * 0.75
 
-            if style.height in [nil, :auto], do: Map.put(style, :height, 0.0), else: style
+              HtmlValidator.check_render_resource(:max_numeric_magnitude, width, :style)
+              Map.put(style, :width, width)
+            else
+              style
+            end
 
-          "image" ->
-            {:ok, hints} =
-              HtmlValidator.html_dimension_hints(
-                attributes,
-                [{"width", :width}, {"height", :height}],
-                "input/image"
-              )
+          if style.height in [nil, :auto], do: Map.put(style, :height, 0.0), else: style
 
-            Enum.reduce([:width, :height], style, fn key, result ->
-              if result[key] in [nil, :auto] or
-                   (not MapSet.member?(properties, Atom.to_string(key)) and
-                      not Map.has_key?(hints, key)),
-                 do: Map.put(result, key, 0.0),
-                 else: result
-            end)
-            |> Map.drop([:image, :_responsive_image])
-            |> Map.put(
-              :display,
-              if(style.display == :image,
-                do:
-                  if(Map.get(style, :image_display) == :inline, do: :inline_block, else: :block),
-                else: style.display
-              )
+        "image" ->
+          hints =
+            case HtmlValidator.html_dimension_hints(
+                   attributes,
+                   [{"width", :width}, {"height", :height}],
+                   "input/image"
+                 ) do
+              {:ok, hints} -> hints
+              {:error, _} = error -> throw({:render_resource_limit, error})
+            end
+
+          Enum.reduce([:width, :height], style, fn key, result ->
+            if result[key] in [nil, :auto] or
+                 (not MapSet.member?(properties, Atom.to_string(key)) and
+                    not Map.has_key?(hints, key)),
+               do: Map.put(result, key, 0.0),
+               else: result
+          end)
+          |> Map.drop([:image, :_responsive_image])
+          |> Map.put(
+            :display,
+            if(style.display == :image,
+              do: if(Map.get(style, :image_display) == :inline, do: :inline_block, else: :block),
+              else: style.display
             )
+          )
 
-          _ ->
-            style
-        end
+        _ ->
+          style
+      end
 
-      if kind in ~w(color range file image date month week time datetime-local) do
-        style = Map.drop(style, [:_temporal_state, :_image_input_state])
+    if kind in ~w(color range file image date month week time datetime-local) do
+      style = Map.drop(style, [:_temporal_state, :_image_input_state])
 
-        if kind in ~w(color range) do
-          Map.put(style, if(kind == "color", do: :_color_control, else: :_range_control), %{
-            tag: "input",
-            attributes: attributes,
-            initial_state: node._initial_form_state
-          })
-        else
-          Map.put(style, :form_kind, :skipped_input)
-        end
+      if kind in ~w(color range) do
+        Map.put(style, if(kind == "color", do: :_color_control, else: :_range_control), %{
+          tag: "input",
+          attributes: attributes,
+          initial_state: node._initial_form_state
+        })
       else
-        style
+        Map.put(style, :form_kind, :skipped_input)
       end
     else
       style

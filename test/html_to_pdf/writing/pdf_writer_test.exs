@@ -1352,6 +1352,45 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriterGlobalStateTest do
   alias NativeElixirPdfUtilities.Text
   alias NativeElixirPdfUtilities.Validators.WriterValidator
 
+  test "page and appearance writers stop if CSS glyph measurement exceeds the shared budget" do
+    alias NativeElixirPdfUtilities.Limits
+    alias NativeElixirPdfUtilities.HtmlToPdf.{HtmlParser, Layout, Pagination, Style}
+    alias NativeElixirPdfUtilities.TestSupport.ResourceBudget
+
+    original = Limits.effective()
+    on_exit(fn -> Limits.install(original) end)
+    opts = [system_font_discovery: false, page_size: {240, 160}, margin: 5]
+    assert {:ok, dom} = HtmlParser.parse_detailed("<p>Good morning ABC!</p>")
+    assert {:ok, styled} = Style.compute_detailed(dom, opts)
+    assert {:ok, layout} = Layout.layout(styled, opts)
+    assert {:ok, pages} = Pagination.paginate(layout, opts)
+    frames = Enum.map(pages, &Map.take(&1, [:size, :boxes]))
+
+    write = fn -> PdfWriter.render(pages, opts) end
+    appearances = fn -> PdfWriter.appearance_objects(frames, 1) end
+    assert {{:ok, pdf}, entries} = ResourceBudget.measure(:max_entries, write)
+    assert {{:ok, ^pdf}, work} = ResourceBudget.measure(:max_work, write)
+
+    # Both paths paint the same text before the appearance writer reads its
+    # serialized objects. Admission and painting can reuse one font plan.
+    for {key, cost, stage} <- [{:max_entries, entries, :font}, {:max_work, work, :layout}] do
+      Limits.install(Map.put(original, key, cost - 1))
+
+      for operation <- [write, appearances] do
+        assert {:error, {:resource_limit_exceeded, diagnostic}} = operation.()
+        assert diagnostic.stage == stage and diagnostic.reason == :resource_limit_exceeded
+        assert diagnostic.module == PdfWriter and diagnostic.operation == :write_pdf
+        assert diagnostic.message =~ Atom.to_string(key)
+      end
+    end
+
+    Limits.install(%{original | max_entries: entries, max_work: work})
+    assert {:ok, ^pdf} = write.()
+    Limits.install(original)
+    assert {:ok, "Good morning ABC!"} = Text.extract(pdf)
+    assert {:ok, _, [_], _} = appearances.()
+  end
+
   test "retained pages and changed effect artwork share the final drawing entry ceiling" do
     alias NativeElixirPdfUtilities.Limits
     original = Limits.effective()
@@ -2979,12 +3018,18 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriterGlobalStateTest do
 
       assert message =~ "max_work"
       NativeElixirPdfUtilities.Limits.install(%{limits | max_input_bytes: 1})
+      pages = [%{size: {100, 100}, boxes: [explicit]}]
 
       assert {:error,
               {:resource_limit_exceeded, %{stage: :font, operation: :write_pdf, message: message}}} =
-               PdfWriter.render([%{size: {100, 100}, boxes: [explicit]}])
+               PdfWriter.render(pages)
 
       assert message =~ "max_input_bytes"
+
+      assert {:error,
+              {:resource_limit_exceeded,
+               %{stage: :font, operation: :write_pdf, module: WriterValidator, message: ^message}}} =
+               WriterValidator.prepare(pages, [])
     end
 
     test "the fixed CID ceiling includes multiple glyph forms of the same Unicode character", %{

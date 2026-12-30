@@ -535,83 +535,38 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Font do
 
   defp measure_text_result(text, font, font_size, letter_spacing, metrics) do
     result =
-      FontValidator.with_budget(fn ->
-        HtmlValidator.with_render_budget(fn ->
-          font_size = used_size(font, font_size)
+      FontValidator.with_measurement_budget(fn ->
+        font_size = used_size(font, font_size)
 
-          selected =
-            case font do
-              %{color_tables: [_ | _]} ->
-                case NativeElixirPdfUtilities.Validators.BitmapFontValidator.prepare_metrics(
-                       font,
-                       font_size / 0.75
-                     ) do
-                  {:ok, font} -> font
-                  error -> error
-                end
+        font =
+          case font do
+            %{color_tables: [_ | _]} ->
+              case NativeElixirPdfUtilities.Validators.BitmapFontValidator.prepare_metrics(
+                     font,
+                     font_size / 0.75
+                   ) do
+                {:ok, font} -> font
+                {:error, _} = error -> throw({:render_resource_limit, error})
+              end
 
-              _ ->
-                font
-            end
+            _ ->
+              font
+          end
 
-          case selected do
-            {:error, _} = error ->
-              error
+        case font do
+          %{type: :embedded, units_per_em: units_per_em} ->
+            {width, work} =
+              case :erlang.get(@measurement_cache_key) do
+                {table, _bytes, _fonts} = cache ->
+                  identity = measurement_font_identity(font, cache)
+                  cache_key = {identity, font_size, letter_spacing, text, metrics}
 
-            font ->
-              case font do
-                %{type: :embedded, units_per_em: units_per_em} ->
-                  {width, work} =
-                    case :erlang.get(@measurement_cache_key) do
-                      {table, _bytes, _fonts} = cache ->
-                        identity = measurement_font_identity(font, cache)
-                        cache_key = {identity, font_size, letter_spacing, text, metrics}
+                  case :ets.lookup(table, cache_key) do
+                    [{^cache_key, width, work}] ->
+                      {width, work}
 
-                        case :ets.lookup(table, cache_key) do
-                          [{^cache_key, width, work}] ->
-                            {width, work}
-
-                          [] ->
-                            measured =
-                              embedded_text_width(
-                                text,
-                                font,
-                                units_per_em,
-                                font_size,
-                                letter_spacing,
-                                metrics
-                              )
-
-                            {^table, bytes, fonts} = :erlang.get(@measurement_cache_key)
-
-                            # Glyph plans retain a list, unlike scalar widths. Account
-                            # for it through the shared font-cache byte measurement.
-                            plan_bytes =
-                              if is_list(elem(measured, 0)),
-                                do: FontValidator.cache_bytes(elem(measured, 0)),
-                                else: 0
-
-                            allocated = byte_size(text) + plan_bytes
-
-                            if :ets.info(table, :size) + map_size(fonts) <
-                                 Limits.get(:max_entries) and
-                                 bytes + allocated <=
-                                   Limits.get(:max_cache_bytes) do
-                              :ets.insert(
-                                table,
-                                {cache_key, elem(measured, 0), elem(measured, 1)}
-                              )
-
-                              Process.put(
-                                @measurement_cache_key,
-                                {table, bytes + allocated, fonts}
-                              )
-                            end
-
-                            measured
-                        end
-
-                      empty when empty in [:undefined, nil] ->
+                    [] ->
+                      measured =
                         embedded_text_width(
                           text,
                           font,
@@ -620,19 +575,56 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Font do
                           letter_spacing,
                           metrics
                         )
-                    end
 
-                  HtmlValidator.reserve_render_resource(:max_work, work, :layout)
-                  width
+                      {^table, bytes, fonts} = :erlang.get(@measurement_cache_key)
 
-                _ ->
-                  text
-                  |> String.length()
-                  |> Kernel.*(font_size)
-                  |> Kernel.*(0.6)
+                      # Glyph plans retain a list, unlike scalar widths. Account
+                      # for it through the shared font-cache byte measurement.
+                      plan_bytes =
+                        if is_list(elem(measured, 0)),
+                          do: FontValidator.cache_bytes(elem(measured, 0)),
+                          else: 0
+
+                      allocated = byte_size(text) + plan_bytes
+
+                      if :ets.info(table, :size) + map_size(fonts) <
+                           Limits.get(:max_entries) and
+                           bytes + allocated <=
+                             Limits.get(:max_cache_bytes) do
+                        :ets.insert(
+                          table,
+                          {cache_key, elem(measured, 0), elem(measured, 1)}
+                        )
+
+                        Process.put(
+                          @measurement_cache_key,
+                          {table, bytes + allocated, fonts}
+                        )
+                      end
+
+                      measured
+                  end
+
+                empty when empty in [:undefined, nil] ->
+                  embedded_text_width(
+                    text,
+                    font,
+                    units_per_em,
+                    font_size,
+                    letter_spacing,
+                    metrics
+                  )
               end
-          end
-        end)
+
+            HtmlValidator.reserve_render_resource(:max_work, work, :layout)
+            width
+
+          _ ->
+            text
+            |> String.length()
+            |> Kernel.*(font_size)
+            |> Kernel.*(0.6)
+        end
       end)
 
     case result do

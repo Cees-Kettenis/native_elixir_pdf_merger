@@ -4,6 +4,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFileValidator do
   alias NativeElixirPdfUtilities.HtmlToPdf.Font
 
   alias NativeElixirPdfUtilities.Validators.{
+    FontValidator,
     HtmlFormValidator,
     HtmlValidator,
     LanguageValidator,
@@ -96,6 +97,10 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFileValidator do
   @doc false
   @spec prepare_display(map(), map(), term()) :: {:ok, map()} | {:error, {atom(), map()}}
   def prepare_display(style, state, button_face) do
+    FontValidator.with_measurement_budget(fn -> measure_display(style, state, button_face) end)
+  end
+
+  defp measure_display(style, state, button_face) do
     with %{value: "", files: [], disabled: disabled, multiple: multiple} <- state,
          true <- is_boolean(disabled) and is_boolean(multiple),
          %{
@@ -204,8 +209,13 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFileValidator do
   end
 
   @doc false
-  @spec filename_parts(map(), number()) :: [%{text: String.t(), width: number()}]
+  @spec filename_parts(map(), number()) ::
+          [%{text: String.t(), width: number()}] | {:error, {atom(), map()}}
   def filename_parts(style, available_width) do
+    FontValidator.with_measurement_budget(fn -> fit_filename(style, available_width) end)
+  end
+
+  defp fit_filename(style, available_width) do
     text = style._file_display.filename
     face = style.font_face
     size = Float.floor(style.font_size / 0.75 * 64) / 64 * 0.75

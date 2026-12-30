@@ -3,7 +3,7 @@ defmodule NativeElixirPdfUtilities.Pdf.ComparisonWriter do
 
   alias NativeElixirPdfUtilities.HtmlToPdf.{Font, PdfWriter}
   alias NativeElixirPdfUtilities.Pdf.{FormWriter, InfoCodec, Reader, StampWriter}
-  alias NativeElixirPdfUtilities.Validators.{FormValidator, StampValidator}
+  alias NativeElixirPdfUtilities.Validators.{FontValidator, FormValidator, StampValidator}
 
   @ink {0.09, 0.15, 0.23}
   @muted {0.31, 0.38, 0.47}
@@ -34,29 +34,31 @@ defmodule NativeElixirPdfUtilities.Pdf.ComparisonWriter do
 
     with {:ok, registry} <- Font.load_registry(system_font_discovery: false),
          {:ok, _, font} <- Font.resolve("DejaVu Sans", 400, :normal, registry) do
-      reviews =
-        for pair <- report.pages,
-            edits = page_edits(pair, by_page),
-            options.pages == :all or edits != [] or pair.action != :matched or
-              MapSet.member?(uncertain, {:original, pair.original}) or
-              MapSet.member?(uncertain, {:revised, pair.revised}) do
-          sheet(pair, edits, sizes, options.presentation, report.complete?, font)
+      FontValidator.with_measurement_budget(fn ->
+        reviews =
+          for pair <- report.pages,
+              edits = page_edits(pair, by_page),
+              options.pages == :all or edits != [] or pair.action != :matched or
+                MapSet.member?(uncertain, {:original, pair.original}) or
+                MapSet.member?(uncertain, {:revised, pair.revised}) do
+            sheet(pair, edits, sizes, options.presentation, report.complete?, font)
+          end
+
+        summaries =
+          if options.summary or reviews == [] do
+            summaries(changes, report, font)
+          else
+            []
+          end
+
+        sheets = Enum.with_index(reviews, length(summaries) + 1)
+        pages = summaries ++ Enum.map(reviews, & &1.page)
+
+        with {:ok, pdf} <- PdfWriter.render(pages, pdf_version: version),
+             {:ok, pdf} <- import_pages(pdf, sheets, original, :original, options) do
+          import_pages(pdf, sheets, revised, :revised, options)
         end
-
-      summaries =
-        if options.summary or reviews == [] do
-          summaries(changes, report, font)
-        else
-          []
-        end
-
-      sheets = Enum.with_index(reviews, length(summaries) + 1)
-      pages = summaries ++ Enum.map(reviews, & &1.page)
-
-      with {:ok, pdf} <- PdfWriter.render(pages, pdf_version: version),
-           {:ok, pdf} <- import_pages(pdf, sheets, original, :original, options) do
-        import_pages(pdf, sheets, revised, :revised, options)
-      end
+      end)
     end
   end
 

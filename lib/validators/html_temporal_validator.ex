@@ -3,6 +3,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlTemporalValidator do
   alias NativeElixirPdfUtilities.Diagnostics
 
   alias NativeElixirPdfUtilities.Validators.{
+    FontValidator,
     HtmlValidator,
     HtmlFormValidator,
     LanguageValidator,
@@ -362,6 +363,12 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlTemporalValidator do
   @spec prepare_display(map(), map(), map(), :static | :interactive) ::
           {:ok, map()} | {:error, {atom(), Diagnostics.diagnostic()}}
   def prepare_display(style, state, attributes, forms_mode) do
+    FontValidator.with_measurement_budget(fn ->
+      measure_display(style, state, attributes, forms_mode)
+    end)
+  end
+
+  defp measure_display(style, state, attributes, forms_mode) do
     kind = state.temporal.kind
 
     bounds =

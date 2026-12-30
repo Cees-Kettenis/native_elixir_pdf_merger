@@ -66,6 +66,12 @@ defmodule NativeElixirPdfUtilities.Validators.SourceSizeValidator do
   @spec prepare_font_metrics(map(), number(), number()) ::
           {:ok, map()} | {:error, {atom(), map()}}
   def prepare_font_metrics(font, font_size, line_height) do
+    FontValidator.with_measurement_budget(fn ->
+      measure_font_units(font, font_size, line_height)
+    end)
+  end
+
+  defp measure_font_units(font, font_size, line_height) do
     with {:ok, font_size} <- HtmlValidator.normalize_geometry_number(font_size),
          true <- font_size >= 0,
          {:ok, line_height} <- HtmlValidator.normalize_geometry_number(line_height),
