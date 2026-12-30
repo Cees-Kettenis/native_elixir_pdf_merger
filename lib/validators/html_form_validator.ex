@@ -193,15 +193,22 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
             Map.put(item, :owner, owner)
           end)
 
-        winners =
-          Enum.reduce(controls, %{}, fn item, winners ->
+        # Resolve each logical group before layout omits hidden or unassigned members.
+        radio_groups =
+          Enum.reduce(controls, %{}, fn item, groups ->
             name = Map.get(item.attributes, "name")
 
-            if item.input_type == "radio" and name not in [nil, ""] and
-                 Map.has_key?(item.attributes, "checked") do
-              Map.put(winners, {item.scope, item.owner, name}, item.ref)
+            if item.input_type == "radio" and name not in [nil, ""] do
+              key = {item.scope, item.owner, name}
+              group = Map.get(groups, key, %{winner: nil, required: false})
+
+              Map.put(groups, key, %{
+                winner:
+                  if(Map.has_key?(item.attributes, "checked"), do: item.ref, else: group.winner),
+                required: group.required or Map.has_key?(item.attributes, "required")
+              })
             else
-              winners
+              groups
             end
           end)
 
@@ -226,9 +233,13 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
                                                               disabled_options} ->
             name = Map.get(item.attributes, "name")
 
-            checked =
+            radio_group =
               if item.input_type == "radio" and name not in [nil, ""],
-                do: Map.get(winners, {item.scope, item.owner, name}) == item.ref,
+                do: Map.fetch!(radio_groups, {item.scope, item.owner, name})
+
+            checked =
+              if radio_group,
+                do: radio_group.winner == item.ref,
                 else: Map.has_key?(item.attributes, "checked")
 
             state = %{
@@ -272,19 +283,15 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
               end
 
             state =
-              if item.input_type == "radio" do
-                indeterminate =
-                  if name in [nil, ""],
-                    do: not checked,
-                    else: not Map.has_key?(winners, {item.scope, item.owner, name})
-
-                Map.put(state, :indeterminate, indeterminate)
-              else
-                state
-              end
-
-            state =
               case {item.tag, item.input_type} do
+                {"input", "radio"} ->
+                  Map.merge(state, %{
+                    indeterminate:
+                      if(radio_group, do: is_nil(radio_group.winner), else: not checked),
+                    radio_group_required: radio_group != nil and radio_group.required,
+                    radio_tree_scope: elem(item.scope, 1)
+                  })
+
                 {"output", _} ->
                   references = Map.get(item.attributes, "for", "")
 
@@ -352,7 +359,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
                         _ -> :soft
                       end,
                     placeholder: placeholder,
-                    placeholder_shown: value == "" and placeholder != ""
+                    placeholder_shown: placeholder_shown?(value, item.attributes)
                   })
 
                 {"input", type} when type in ~w(text search tel url email password) ->
@@ -371,7 +378,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
                     value: value,
                     size: initial_positive_dimension(item.attributes, "size", 20),
                     placeholder: placeholder,
-                    placeholder_shown: value == "" and placeholder != ""
+                    placeholder_shown: placeholder_shown?(value, item.attributes)
                   })
 
                 {"input", "color"} ->
@@ -422,18 +429,6 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
 
                 _ ->
                   state
-              end
-
-            state =
-              if item.input_type == "radio" do
-                indeterminate =
-                  if name in [nil, ""],
-                    do: not checked,
-                    else: not Map.has_key?(winners, {item.scope, item.owner, name})
-
-                Map.put(state, :indeterminate, indeterminate)
-              else
-                state
               end
 
             disabled_options =
@@ -1122,7 +1117,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
       value: value,
       display: value,
       placeholder: placeholder,
-      placeholder_shown: value == "" and placeholder != "",
+      placeholder_shown: placeholder_shown?(value, attributes),
       readonly: Map.has_key?(attributes, "readonly"),
       required: Map.has_key?(attributes, "required"),
       number: %{
@@ -1142,6 +1137,10 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
       }
     }
   end
+
+  # An empty placeholder still enables :placeholder-shown on an empty control.
+  defp placeholder_shown?(value, attributes),
+    do: value == "" and Map.has_key?(attributes, "placeholder")
 
   @doc false
   @spec valid_initial_number?(term(), term()) :: boolean()
@@ -1540,6 +1539,11 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
         ancestor_owner: form_owner,
         fieldsets: fieldsets,
         in_datalist: in_datalist?,
+        # Even when readonly cannot lock a control, its presence bars validation.
+        readonly_present:
+          node.tag in ~w(input textarea) and
+            Map.has_key?(Map.get(node, :attributes, %{}), "readonly") and
+            is_nil(get_in(node, [:attribute_namespaces, "readonly"])),
         placeholder_option: nil,
         disabled:
           node.tag not in ~w(form datalist) and
@@ -2191,7 +2195,18 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
                       "choice"
                   end
 
-                %{box: box, control: control, type: type, page: number, index: index}
+                # Ownerless radios still belong to the tree that defined the group.
+                owner =
+                  control.initial_state.owner || Map.get(control.initial_state, :radio_tree_scope)
+
+                %{
+                  box: box,
+                  control: control,
+                  type: type,
+                  page: number,
+                  index: index,
+                  owner: owner
+                }
               end)
             end)
 
@@ -2343,15 +2358,17 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
                 :forms
               )
 
-              # HTML radios keep per-element :required state, but PDF widgets in
-              # one field share the group's submission requirement.
+              # Each PDF field shares one flag. Older caller-supplied boxes
+              # carry only the individual radio's requirement.
               required_radio_groups =
                 Enum.reduce(controls, MapSet.new(), fn item, groups ->
                   name = Map.get(item.control.attributes, "name")
 
                   if item.type == "radio" and name not in [nil, ""] and
-                       HtmlValidator.control_state_matches?(:required, item.control) do
-                    MapSet.put(groups, {item.control.initial_state.owner, name})
+                       Map.get_lazy(item.control.initial_state, :radio_group_required, fn ->
+                         HtmlValidator.control_state_matches?(:required, item.control)
+                       end) do
+                    MapSet.put(groups, {item.owner, name})
                   else
                     groups
                   end
@@ -2489,17 +2506,14 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
 
                 required? =
                   if item.type == "radio" and Map.get(attributes, "name") not in [nil, ""] do
-                    MapSet.member?(
-                      required_radio_groups,
-                      {item.control.initial_state.owner, name}
-                    )
+                    MapSet.member?(required_radio_groups, {item.owner, name})
                   else
                     HtmlValidator.control_state_matches?(:required, item.control)
                   end
 
                 field = %{
                   name: name,
-                  html_owner: item.control.initial_state.owner,
+                  html_owner: item.owner,
                   html_control_id: item.control.id,
                   html_name_explicit: Map.get(attributes, "name") not in [nil, ""],
                   type: String.to_existing_atom(item.type),
@@ -2829,8 +2843,10 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
       group != nil and group.owner != field.html_owner ->
         error(
           :unsupported_form,
-          "radio name #{inspect(field.name)} belongs to different HTML form owners; " <>
+          "radio name #{inspect(field.name)} belongs to different HTML form owners or tree scopes; " <>
             "use unique names or forms: :static instead of merging independent groups",
+          module: __MODULE__,
+          operation: :write_pdf,
           source: field.name
         )
 
@@ -2978,7 +2994,9 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
                 ) or
                 not is_boolean(checked) or
                 not is_boolean(disabled) or
-                not (is_nil(owner) or is_reference(owner)) or not selection_valid? or
+                not (is_nil(owner) or is_reference(owner)) or
+                not (is_nil(state[:radio_tree_scope]) or is_reference(state.radio_tree_scope)) or
+                not selection_valid? or
                 not attributes_valid? or
                 ((tag == "textarea" or
                     (tag == "input" and

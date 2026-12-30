@@ -1514,6 +1514,30 @@ defmodule NativeElixirPdfUtilities.HtmlToPdfTest do
     assert field.flags == 32769
   end
 
+  test "unpainted radios contribute requirements only to their logical group" do
+    for {attributes, flags} <- [
+          {"hidden form=owner", 32770},
+          {"style='display:none' form=owner", 32770},
+          {"hidden disabled form=owner", 32770},
+          {"hidden form=other", 32768}
+        ] do
+      html = """
+      <input type=radio name=mode value=A required #{attributes}>
+      <form id=other></form><form id=owner>
+      <input type=radio name=mode value=B><input type=radio name=mode value=C checked>
+      </form>
+      """
+
+      assert {:ok, pdf} = HtmlToPdf.render(html, forms: :interactive)
+      assert {:ok, context} = NativeElixirPdfUtilities.Pdf.Reader.read_validated(pdf)
+
+      assert {:ok, %{fields: [%{name: "mode", flags: ^flags, value: "C"}]}} =
+               NativeElixirPdfUtilities.Validators.FormValidator.inspect_document(context)
+
+      assert {:ok, [%{export_values: ["B", "C"]}]} = NativeElixirPdfUtilities.Forms.fields(pdf)
+    end
+  end
+
   test "requirement selector PDFs match equivalent rules in both form modes" do
     controls = """
     <input name=a required value=Required><input name=b value=Optional>

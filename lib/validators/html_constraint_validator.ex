@@ -12,30 +12,6 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlConstraintValidator do
   def prepare_initial_states(states, controls) do
     HtmlValidator.reserve_render_resource(:max_work, 4 * length(controls), :html)
 
-    radio_groups =
-      Enum.reduce(controls, %{}, fn item, groups ->
-        name = Map.get(item.attributes, "name", "")
-
-        if item.input_type == "radio" and name != "" do
-          key = {item.scope, item.owner, name}
-          state = Map.fetch!(states, item.ref)
-
-          Map.update(
-            groups,
-            key,
-            %{required: Map.has_key?(item.attributes, "required"), checked: state.checked},
-            fn group ->
-              %{
-                required: group.required or Map.has_key?(item.attributes, "required"),
-                checked: group.checked or state.checked
-              }
-            end
-          )
-        else
-          groups
-        end
-      end)
-
     states =
       Enum.reduce(controls, states, fn item, result ->
         if item.tag in ~w(input textarea select button output fieldset) do
@@ -46,11 +22,10 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlConstraintValidator do
           button_type = String.downcase(Map.get(item.attributes, "type", "submit"), :ascii)
 
           barred =
-            state.disabled or item.in_datalist or
+            state.disabled or item.in_datalist or item.readonly_present or
               item.tag in ~w(output fieldset) or
               (item.tag == "input" and type in ~w(hidden image reset button)) or
-              (item.tag == "button" and button_type in ~w(reset button)) or
-              (readonly and (item.tag == "textarea" or HtmlValidator.readonly_input_type?(type)))
+              (item.tag == "button" and button_type in ~w(reset button))
 
           value_missing =
             cond do
@@ -63,13 +38,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlConstraintValidator do
                      length(selected) == 1 and hd(selected).id == item.placeholder_option)
 
               item.tag == "input" and type == "radio" ->
-                case Map.get(
-                       radio_groups,
-                       {item.scope, item.owner, Map.get(item.attributes, "name", "")}
-                     ) do
-                  %{required: true, checked: false} -> true
-                  _ -> false
-                end
+                state.radio_group_required and state.indeterminate
 
               item.tag == "input" and type == "checkbox" ->
                 required and not state.checked
@@ -255,7 +224,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlConstraintValidator do
     aggregate_coherent? =
       not Map.has_key?(state, :aggregate_valid) or is_boolean(state.aggregate_valid)
 
-    aggregate_coherent? and
+    aggregate_coherent? and is_boolean(Map.get(state, :radio_group_required, false)) and
       case Map.fetch(state, :constraint_validation) do
         # Existing caller-supplied control boxes predate this derived metadata.
         :error ->

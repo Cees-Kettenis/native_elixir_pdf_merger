@@ -83,17 +83,17 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlSelectorStateValidator do
           end
 
       kind when kind in [:in_range, :out_of_range] ->
-        numeric = Map.get(state, :number) || Map.get(state, :temporal) || %{}
+        case state do
+          %{constraint_validation: %{will_validate: true, checks: checks}}
+          when html and node.tag == "input" ->
+            numeric = Map.get(state, :number) || Map.get(state, :temporal) || %{}
+            bounded = Map.has_key?(state, :range) or numeric[:min] != nil or numeric[:max] != nil
+            outside = checks.range_underflow or checks.range_overflow
+            bounded and if(kind == :out_of_range, do: outside, else: not outside)
 
-        range =
-          html and node.tag == "input" and not Map.get(state, :disabled, false) and
-            (Map.has_key?(state, :range) or Map.get(numeric, :min) != nil or
-               Map.get(numeric, :max) != nil)
-
-        outside =
-          Map.get(numeric, :range_underflow, false) or Map.get(numeric, :range_overflow, false)
-
-        range and if(kind == :out_of_range, do: outside, else: not outside)
+          _ ->
+            false
+        end
 
       # Initial documents have no history, user edits, pointer, focus or target activation.
       _ ->

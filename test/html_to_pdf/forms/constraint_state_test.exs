@@ -131,6 +131,61 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.ConstraintStateTest do
     end
   end
 
+  test "readonly presence bars validation independently of whether it locks the input" do
+    for type <- ~w(checkbox radio range color file) do
+      states =
+        initial("""
+        <form id=owner><fieldset id=group>
+          <input id=control name=control type=#{type} required readonly="false">
+        </fieldset></form>
+        """)
+
+      refute states["control"].readonly
+      refute states["control"].constraint_validation.will_validate
+      assert states["group"].aggregate_valid and states["owner"].aggregate_valid
+    end
+  end
+
+  test "empty placeholders match only when present on an empty applicable control" do
+    states =
+      initial("""
+      <input id=missing><input id=empty placeholder="">
+      <input id=filled placeholder="" value=abc><input id=box type=checkbox placeholder="">
+      <input id=number type=number placeholder="" value=bad>
+      <textarea id=area placeholder=""></textarea><textarea id=full placeholder="">x</textarea>
+      """)
+
+    for id <- ~w(empty number area), do: assert(states[id].placeholder_shown)
+    for id <- ~w(missing filled box full), do: refute(states[id][:placeholder_shown])
+  end
+
+  test "range labels require eligible bounded controls in static and interactive output" do
+    alias NativeElixirPdfUtilities.{HtmlToPdf, Text}
+
+    html = """
+    <style>
+      input:in-range + b::before {content:"Inside"}
+      input:out-of-range + b::before, div:has(datalist input:out-of-range) > b::before {content:"Outside"}
+    </style>
+    <div><input type=number min=1 value=0 readonly><b>Locked</b></div>
+    <div><input type=number min=1 value=1 readonly><b>Exact</b></div>
+    <div><input type=date max=2025-01-01 value=2025-01-02 readonly><b>Date</b></div>
+    <div><input type=number min=1 value=0 disabled><b>Disabled</b></div>
+    <div><datalist><input type=number min=1 value=0></datalist><b>List</b></div>
+    <div><input type=number min=1 value=1><b>Boundary</b></div>
+    <div><input type=number min=1 value=0><b>Low</b></div>
+    <div><input type=number max=1 value=2><b>High</b></div>
+    """
+
+    for mode <- [:static, :interactive] do
+      assert {:ok, pdf} = HtmlToPdf.render(html, forms: mode, system_font_discovery: false)
+      assert {:ok, text} = Text.extract(pdf)
+
+      assert String.replace(text, ~r/[^A-Za-z]+/, "") ==
+               "LockedExactDateDisabledListInsideBoundaryOutsideLowOutsideHigh"
+    end
+  end
+
   test "radio requirement aggregates every peer but stays within owner and source scope" do
     states =
       initial(
@@ -389,6 +444,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.ConstraintStateGlobalStateTest do
         attributes: attributes,
         owner: nil,
         scope: make_ref(),
+        readonly_present: false,
         in_datalist: false
       }
 

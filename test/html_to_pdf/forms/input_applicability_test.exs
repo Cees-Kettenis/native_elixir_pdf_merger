@@ -86,7 +86,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.InputApplicabilityTest do
     assert Map.has_key?(plain.attributes, "multiple")
     refute toggle._initial_form_state.readonly
     assert toggle._initial_form_state.required
-    assert toggle._initial_form_state.constraint_validation.will_validate
+    refute toggle._initial_form_state.constraint_validation.will_validate
     assert toggle._initial_form_state.constraint_validation.checks.value_missing
     assert {:ok, tree} = Style.compute_detailed(dom)
     assert hd(tree.children).style.color == {0, 0, 1}

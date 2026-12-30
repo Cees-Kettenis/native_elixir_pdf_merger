@@ -63,7 +63,8 @@ Set `name` for stable application keys. Generated names can change with paginati
 | Collisions | Explicit names reserved first; generated collisions gain `_1`, `_2`, etc. |
 | Duplicates | Rejected, except radios in the same group |
 | HTML name restrictions | No period or NUL. Existing PDF names may use periods for nesting |
-| Radio groups | Follow HTML form ownership; separate owners need distinct PDF names |
+| Radio groups | Use distinct PDF names for groups in different forms or shadow trees |
+| Required radios | An editable group is required if any member has `required`, even a hidden member |
 | Radio values | Distinct, nonempty strings; `Off` is reserved |
 | Initial checked radio | Last checked member wins; unnamed radios stay independent |
 | Explicit `form` reference | Must identify a form; unmatched references leave the control unowned |

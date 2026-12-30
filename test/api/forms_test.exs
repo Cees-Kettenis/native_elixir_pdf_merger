@@ -202,6 +202,27 @@ defmodule NativeElixirPdfUtilities.FormsTest do
     end
   end
 
+  test "independent shadow trees cannot share an ownerless radio field" do
+    html = """
+    <div><template shadowrootmode=open><input type=radio name=mode value=A checked required>Alpha</template></div>
+    <div><template shadowrootmode=open><input type=radio name=mode value=B checked>Beta</template></div>
+    """
+
+    assert {:error, {:unsupported_form, diagnostic}} =
+             HtmlToPdf.render(html, forms: :interactive, system_font_discovery: false)
+
+    assert diagnostic.stage == :forms and diagnostic.reason == :unsupported_form
+    assert diagnostic.module == NativeElixirPdfUtilities.Validators.HtmlFormValidator
+    assert diagnostic.operation == :write_pdf
+    assert diagnostic.source == "mode" and diagnostic.message =~ "tree scopes"
+    assert diagnostic.message =~ "forms: :static"
+
+    assert {:ok, pdf} = HtmlToPdf.render(html, forms: :static, system_font_discovery: false)
+    assert {:ok, []} = Forms.fields(pdf)
+    assert {:ok, text} = Text.extract(pdf)
+    assert text =~ "Alpha" and text =~ "Beta"
+  end
+
   test "independent owner groups cannot silently merge into a shared PDF field name" do
     html =
       "<form id='one'><label><input type='radio' name='shared' value='a' checked>Alpha</label><input type='radio' name='shared' value='b'></form><form id='two'><label><input type='radio' name='shared' value='c' checked>Beta</label><input type='radio' name='shared' value='d'></form>"

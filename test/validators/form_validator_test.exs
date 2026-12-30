@@ -36,6 +36,27 @@ defmodule NativeElixirPdfUtilities.FormValidatorTest do
     assert {:ok, [%{name: "TEXT_2_1"}]} = Forms.fields(pdf)
   end
 
+  test "older radio boxes share the required flag without logical group metadata" do
+    boxes =
+      for index <- [1, 2] do
+        attributes = %{"type" => "radio", "name" => "mode", "value" => to_string(index)}
+
+        control = %{
+          id: make_ref(),
+          order: [index],
+          tag: "input",
+          attributes: if(index == 1, do: Map.put(attributes, "required", ""), else: attributes),
+          children: [],
+          initial_state: %{owner: nil, checked: false, disabled: false}
+        }
+
+        %{x: 20 * index, y: 10, width: 10, height: 10, form_control: control}
+      end
+
+    assert {:ok, _, [%{flags: 2}, %{flags: 2}]} =
+             HtmlFormValidator.prepare([%{size: {100, 100}, boxes: boxes}], [])
+  end
+
   test "low-level writer rejects missing or malformed initial HTML control state" do
     alias NativeElixirPdfUtilities.HtmlToPdf.PdfWriter
 
@@ -58,6 +79,8 @@ defmodule NativeElixirPdfUtilities.FormValidatorTest do
           %{},
           %{checked: false, owner: nil},
           %{checked: false, owner: nil, disabled: "yes"},
+          %{checked: false, owner: nil, disabled: false, radio_tree_scope: "bad"},
+          %{checked: false, owner: nil, disabled: false, radio_group_required: "yes"},
           %{checked: "yes", owner: nil, disabled: false},
           %{checked: false, owner: "form", disabled: false}
         ],
