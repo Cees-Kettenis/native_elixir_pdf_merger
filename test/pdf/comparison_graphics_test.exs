@@ -17,6 +17,30 @@ defmodule NativeElixirPdfUtilities.Compare.GraphicsTest do
   }
   @line %{key: <<7>>, rect: [15, 0, 15, 20], paint: "S", paint_index: 1}
 
+  test "equivalent Unicode spellings keep the final digit aligned across paint operations" do
+    page = fn number, prefix, index ->
+      token = %{
+        text: prefix <> "0",
+        key: "é0",
+        style: %{},
+        rect: [0, 20, 20, 30],
+        paint_index: 0,
+        paint_parts: [
+          %{text: prefix, paint_index: 0, rect: [0, 20, 10, 30]},
+          %{text: "0", paint_index: index, rect: [10, 20, 20, 30]}
+        ]
+      }
+
+      image = %{@logo | paint_index: 3 - index}
+      %{number: number, tokens: [token], images: [image], vectors: []}
+    end
+
+    original = page.(1, "é", 1)
+    revised = page.(2, "e\u0301", 2)
+    assert [%{subject: :paint_order}] = Graphics.changes([original], [revised], [@pair], @opts)
+    assert [] = Graphics.changes([original], [page.(2, "e\u0301", 1)], [@pair], @opts)
+  end
+
   test "replacements retain the artwork's location, properties and printable fingerprints" do
     replacement = %{@logo | key: <<11>>, rect: [10.5, 20, 40.5, 45], encoded?: true}
 

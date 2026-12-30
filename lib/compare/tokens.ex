@@ -133,13 +133,19 @@ defmodule NativeElixirPdfUtilities.Compare.Tokens do
           [min(x0, l), min(y0, t), max(x1, r), max(y1, b)]
         end)
 
-      %{
+      token = %{
         text: text,
         key: key(text, opts),
         style: style,
         rect: rect,
         paint_index: first.paint_index
       }
+
+      # A drawing can cover only part of a word assembled from several
+      # operators. Keep the original bounds and order for those words alone.
+      if Enum.any?(group, &(&1.paint_index != first.paint_index)),
+        do: Map.put(token, :paint_parts, group),
+        else: token
     end)
   end
 

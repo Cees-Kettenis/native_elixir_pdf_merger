@@ -29,15 +29,12 @@ defmodule NativeElixirPdfUtilities.Compare.Graphics do
             is_integer(a[:paint_index]) and is_integer(b[:paint_index])
           end)
 
-        order =
-          if matches == [] do
-            []
-          else
-            text = matched_text(original, revised, opts.position_tolerance)
-            paint_order(matches ++ text, pair)
-          end
+        text =
+          if matches == [] and original[:tokens] == revised[:tokens],
+            do: [],
+            else: matched_text(original, revised, opts.position_tolerance)
 
-        images ++ vectors ++ order
+        images ++ vectors ++ paint_order(matches ++ text, pair)
       else
         images
       end
@@ -93,12 +90,77 @@ defmodule NativeElixirPdfUtilities.Compare.Graphics do
   end
 
   defp matched_text(original, revised, tolerance) do
+    # Colour and other paint properties distinguish superimposed copies of
+    # the same word. Match those copies before checking their order.
     painted = fn page ->
-      Enum.filter(Map.get(page, :tokens, []), &is_integer(&1[:paint_index]))
+      for token <- Map.get(page, :tokens, []),
+          is_integer(token.paint_index) or Map.has_key?(token, :paint_parts),
+          do: %{token | key: {token.key, token.style}}
     end
 
-    {matches, _, _} = same_placements(painted.(original), painted.(revised), tolerance)
-    matches
+    left = painted.(original)
+    right = painted.(revised)
+
+    matches =
+      if left == right do
+        Enum.zip(left, right)
+      else
+        {matches, _, _} = same_placements(left, right, tolerance)
+        matches
+      end
+
+    Enum.flat_map(matches, fn {a, b} = match ->
+      if Map.has_key?(a, :paint_parts) or Map.has_key?(b, :paint_parts) do
+        match_parts(parts(a, b), parts(b, a), 0, [])
+      else
+        [match]
+      end
+    end)
+  end
+
+  defp parts(token, other) do
+    parts = Map.get(token, :paint_parts, [token])
+
+    if token.text == other.text do
+      parts
+    else
+      # Equal comparison keys can have different original byte lengths.
+      # Decompose before measuring so an accent can span two operands.
+      Enum.map(parts, fn part ->
+        %{part | text: part.text |> String.downcase() |> String.normalize(:nfd)}
+      end)
+    end
+  end
+
+  # Walk both operand boundaries once. One Tj can correspond to multiple
+  # pieces on the other side. A shared index cannot invert against itself.
+  defp match_parts(left, right, offset, acc) do
+    case {left, right} do
+      {[a | rest_a], [b | rest_b]} ->
+        PdfValidator.charge_reader_budget(:max_work, 1)
+        delta = offset + byte_size(a.text) - byte_size(b.text)
+
+        acc =
+          if is_integer(a.paint_index) and is_integer(b.paint_index) do
+            # If "1|00" becomes "10|0", only the middle digit is shared
+            # between the original "00" and the revised "10".
+            [l, t, r, d] = a.rect
+            [x, y, u, v] = b.rect
+            ink = [max(l, x), max(t, y), min(r, u), min(d, v)]
+            [{%{paint_index: a.paint_index, rect: ink}, b} | acc]
+          else
+            acc
+          end
+
+        cond do
+          delta < 0 -> match_parts(rest_a, right, offset + byte_size(a.text), acc)
+          delta > 0 -> match_parts(left, rest_b, offset - byte_size(b.text), acc)
+          true -> match_parts(rest_a, rest_b, 0, acc)
+        end
+
+      _ ->
+        acc
+    end
   end
 
   # Reordering disjoint drawings has no effect. Only inspect pairs whose
@@ -110,20 +172,16 @@ defmodule NativeElixirPdfUtilities.Compare.Graphics do
       []
     else
       matches
-      |> Enum.sort_by(fn {a, _} -> a.paint_index end)
-      |> Enum.reduce_while({:gb_sets.empty(), :gb_sets.empty()}, fn {a, b}, {all, artwork} ->
-        # Split text operands can share an index. Only compare text with drawn artwork.
-        text? = Map.has_key?(a, :text)
-        seen = if text?, do: artwork, else: all
-        later = :gb_sets.iterator_from({b.paint_index, nil}, seen)
+      |> Enum.sort_by(fn {a, b} -> {a.paint_index, b.paint_index} end)
+      |> Enum.reduce_while(:gb_sets.empty(), fn {a, b}, seen ->
+        later = :gb_sets.iterator_from({b.paint_index + 1, nil}, seen)
 
         ink = {Map.get(a, :ink_rect, a.rect), Map.get(a, :cap_radius, 0)}
 
         case overlap(later, ink) do
           nil ->
             entry = {b.paint_index, ink}
-            artwork = if text?, do: artwork, else: :gb_sets.add(entry, artwork)
-            {:cont, {:gb_sets.add(entry, all), artwork}}
+            {:cont, :gb_sets.add(entry, seen)}
 
           rect ->
             {:halt,
@@ -159,9 +217,14 @@ defmodule NativeElixirPdfUtilities.Compare.Graphics do
         dx = max(0, max(x - right, left - u) + sum)
         dy = max(0, max(y - bottom, top - v) + sum)
 
-        if x < right and left < u and y < bottom and top < v and
+        l = max(left, x)
+        t = max(top, y)
+        r = min(right, u)
+        b = min(bottom, v)
+
+        if l < r and t < b and
              (sum == 0 or dx * dx + dy * dy < sum * sum),
-           do: [max(left, x), max(top, y), min(right, u), min(bottom, v)],
+           do: [l, t, r, b],
            else: overlap(rest, ink)
     end
   end

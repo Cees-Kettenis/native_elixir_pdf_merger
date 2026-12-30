@@ -16,6 +16,182 @@ defmodule NativeElixirPdfUtilities.ComparisonArtworkTest do
     "ColorSpace" => {:name, "DeviceRGB"}
   }
 
+  @courier %{
+    "Font" => %{
+      "F" => %{
+        "Subtype" => {:name, "Type1"},
+        "BaseFont" => {:name, "Courier"},
+        "FirstChar" => 48,
+        "LastChar" => 49,
+        "Widths" => [600, 600]
+      }
+    }
+  }
+
+  @tag :tmp_dir
+  test "reversing overlapping text alone includes the page in a changed-only review", %{
+    tmp_dir: dir
+  } do
+    black = "0 g BT /F 30 Tf 10 30 Td (PAID) Tj ET "
+    white = "1 g BT /F 30 Tf 10.1 30 Td (PAID) Tj ET "
+    hidden = document(black <> white, @courier)
+    visible = document(white <> black, @courier)
+    left = Path.join(dir, "hidden.pdf")
+    right = Path.join(dir, "visible.pdf")
+    File.write!(left, hidden)
+    File.write!(right, visible)
+
+    for mode <- [:strict, :visual] do
+      opts = [
+        mode: mode,
+        position_tolerance: 0,
+        include_pdf: true,
+        summary: false,
+        pages: :changed
+      ]
+
+      assert {:ok,
+              %{
+                complete?: true,
+                changed?: true,
+                warnings: [],
+                pdf: review,
+                changes: [%{type: :layout, subject: :paint_order}]
+              }} =
+               Compare.compare_files(left, right, opts)
+
+      assert {:ok, text} = Text.extract(review)
+      assert text =~ "Side by side"
+      assert text =~ "PAID"
+      assert {:ok, %{changed?: true}} = Compare.compare(visible, hidden, mode: mode)
+      assert {:ok, %{changed?: false}} = Compare.compare(visible, visible, mode: mode)
+    end
+
+    assert {:ok, %{changed?: false}} = Compare.compare(visible, hidden, mode: :content)
+
+    for other <- [
+          "1 g BT /F 30 Tf 10 80 Td (PAID) Tj ET ",
+          "q 1 g BT /F 30 Tf 3 Tr 10.1 30 Td (PAID) Tj ET Q "
+        ] do
+      assert {:ok, %{complete?: true, changed?: false}} =
+               Compare.compare(
+                 document(black <> other, @courier),
+                 document(other <> black, @courier),
+                 mode: :visual
+               )
+    end
+  end
+
+  test "a cover between painted digits is matched to the affected piece of the word" do
+    resources = Map.put(@courier, "XObject", %{"White" => ref(5)})
+    pdf = fn body -> document(body, resources, [{5, 0, {:stream, @image, <<255, 255, 255>>}}]) end
+    parts = for {x, d} <- [{10, 1}, {22, 0}, {34, 0}], do: "BT /F 20 Tf #{x} 40 Td (#{d}) Tj ET "
+    joined = Enum.join(parts)
+    single = "BT /F 20 Tf 10 40 Td (100) Tj ET "
+    split = "BT /F 20 Tf 10 40 Td [(1) (00)] TJ ET "
+
+    for {x, i} <- [{10, 0}, {22, 1}, {34, 2}],
+        cover <- ["q 1 g #{x} 30 12 40 re f Q ", "q 12 0 0 40 #{x} 30 cm /White Do Q "] do
+      before = pdf.(List.insert_at(parts, i, cover) |> Enum.join())
+      after_cover = pdf.(List.insert_at(parts, i + 1, cover) |> Enum.join())
+
+      for {a, b} <- [{before, after_cover}, {after_cover, before}], mode <- [:strict, :visual] do
+        assert {:ok,
+                %{
+                  complete?: true,
+                  changes: [%{subject: :paint_order, original: %{rect: [left, _, right, _]}}]
+                }} =
+                 Compare.compare(a, b, mode: mode)
+
+        assert left == x and right == x + 12
+      end
+
+      assert {:ok, %{changed?: false}} = Compare.compare(before, after_cover, mode: :content)
+      assert {:ok, %{changed?: false}} = Compare.compare(pdf.(cover <> single), before)
+
+      assert {:ok, %{changed?: false}} =
+               Compare.compare(pdf.(joined <> cover), pdf.(split <> cover))
+
+      assert {:ok, %{changed?: true}} = Compare.compare(pdf.(cover <> single), after_cover)
+    end
+  end
+
+  test "a long split amount shares the comparison work budget" do
+    alias NativeElixirPdfUtilities.Operation
+    alias NativeElixirPdfUtilities.TestSupport.ResourceBudget
+    alias NativeElixirPdfUtilities.Validators.ResourceBudgetValidator
+
+    prefix = "BT /F 1 Tf 10 40 Td " <> String.duplicate("(0) Tj ", 100) <> "ET "
+    cover = "q 1 g 70 39 1 2 re f Q "
+    digit = "BT /F 1 Tf 70 40 Td (0) Tj ET "
+    left = document(prefix <> cover <> digit, @courier)
+    right = document(prefix <> digit <> cover, @courier)
+    compare = fn -> Compare.compare(left, right) end
+
+    assert {{:ok, %{changes: [%{subject: :paint_order}]}}, cost} =
+             ResourceBudget.measure_operation(:max_work, compare)
+
+    limited = fn limit ->
+      Operation.run(__MODULE__, :compare, fn ->
+        remaining = ResourceBudgetValidator.remaining(:max_work)
+        :ok = ResourceBudgetValidator.reserve(:max_work, remaining - limit, :limits)
+        compare.()
+      end)
+    end
+
+    assert {:ok, %{changed?: true}} = limited.(cost)
+    assert {:error, {:resource_limit_exceeded, %{message: message}}} = limited.(cost - 1)
+    assert message =~ "max_work"
+  end
+
+  test "a cover with different operand boundaries affects only their shared digit" do
+    a = "BT /F 20 Tf 10 40 Td (1) Tj ET "
+    bc = "BT /F 20 Tf 22 40 Td (00) Tj ET "
+    ab = "BT /F 20 Tf 10 40 Td (10) Tj ET "
+    c = "BT /F 20 Tf 34 40 Td (0) Tj ET "
+
+    for {x, changed} <- [{10, false}, {22, true}, {34, false}] do
+      cover = "q 1 g #{x} 30 12 40 re f Q "
+      left = document(a <> cover <> bc, @courier)
+      right = document(ab <> cover <> c, @courier)
+
+      for {first, second} <- [{left, right}, {right, left}] do
+        assert {:ok, %{complete?: true, changed?: ^changed}} = Compare.compare(first, second)
+      end
+    end
+  end
+
+  test "changed-only reviews keep a covered final digit in a repeated number" do
+    prefix = "BT /F 20 Tf 10 70 Td (100) Tj ET BT /F 20 Tf 10 40 Td (10) Tj ET "
+    cover = "q 1 g 34 30 20 40 re f Q "
+    digit = "BT /F 20 Tf 34 40 Td (0) Tj ET "
+    visible = document(prefix <> cover <> digit, @courier)
+    hidden = document(prefix <> digit <> cover, @courier)
+
+    assert {:ok, %{changes: [%{subject: :paint_order}], pdf: review}} =
+             Compare.compare(visible, hidden,
+               include_pdf: true,
+               mode: :visual,
+               pages: :changed,
+               summary: false
+             )
+
+    assert {:ok, text} = Text.extract(review)
+    assert text =~ "Side by side"
+    refute text =~ "0 changes"
+  end
+
+  test "invisible operands within a word do not create extra painted bounds" do
+    hidden = "BT /F 20 Tf 10 40 Td (1) Tj 3 Tr (0) Tj 0 Tr (0) Tj ET "
+    cover = "q 1 g 22 30 12 40 re f Q "
+
+    assert {:ok, %{changed?: false}} =
+             Compare.compare(
+               document(cover <> hidden, @courier),
+               document(hidden <> cover, @courier)
+             )
+  end
+
   test "overlapping fills distinguish one transparency group from two separate invocations" do
     a = "1 0 0 rg 0 0 70 60 re f "
     b = "1 0 0 rg 30 0 70 60 re f"

@@ -91,7 +91,8 @@ To set `presentation`, `pages` or `summary`, pass `include_pdf: true` to
 | `:content` | Ignores whitespace and layout by default |
 | `:visual` | Compares drawing instructions and skips invisible text |
 
-Visual mode can flag different drawing instructions that produce identical pixels.
+Layout comparison estimates text bounds to detect changes in which marks
+cover others. Overlapping marks can change order without changing any pixels.
 
 Override the mode defaults with these options.
 
@@ -102,7 +103,7 @@ Override the mode defaults with these options.
 | `ignore_metadata` | `true` | Skip document information such as the title and author |
 | `compare_images` | `true` | Check images on the page |
 | `compare_forms` | `true` | Check form fields and their values |
-| `compare_layout` | `false` in `:content`, otherwise `true` | Check placement, vector artwork and form field appearance |
+| `compare_layout` | `false` in `:content`, otherwise `true` | Check placement, paint order, vector artwork and form field appearance |
 | `position_tolerance` | `0.5` | How far an item can move, in points, before it counts as a change |
 
 Use `mode: :content, ignore_case: true` to compare wording without flagging
