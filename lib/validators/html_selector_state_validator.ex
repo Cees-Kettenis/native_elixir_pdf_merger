@@ -104,8 +104,11 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlSelectorStateValidator do
   @doc "Resolves HTML directionality, including auto text and inherited direction."
   @spec direction(map(), [map()]) :: String.t()
   def direction(node, ancestors) do
-    attributes = Map.get(node, :attributes, %{})
-    value = attributes |> Map.get("dir", "") |> String.downcase(:ascii)
+    {value, type} = direction_attributes(node)
+    direction(node, ancestors, value, type)
+  end
+
+  defp direction(node, ancestors, value, type) do
     auto = value == "auto" or (value not in ["ltr", "rtl"] and Map.get(node, :tag) == "bdi")
 
     cond do
@@ -114,16 +117,19 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlSelectorStateValidator do
 
       auto ->
         text =
-          if node.tag in ["input", "textarea"],
-            do: get_in(node, [:_initial_form_state, :value]) || Map.get(attributes, "value", ""),
-            else: directional_text(Map.get(node, :children, []))
+          if node.tag == "textarea" or (type != nil and HtmlValidator.text_input_type?(type)) or
+               type in ~w(hidden submit reset button) do
+            get_in(node, [:_initial_form_state, :value]) || get_in(node, [:attributes, "value"]) ||
+              ""
+          else
+            directional_text(Map.get(node, :children, []))
+          end
 
         HtmlValidator.reserve_render_resource(:max_work, byte_size(text), :css)
 
         TextBidiValidator.first_strong_direction(text) || "ltr"
 
-      node.tag == "input" and
-          HtmlValidator.input_type(Map.get(attributes, "type", "text")) == "tel" ->
+      type == "tel" ->
         "ltr"
 
       true ->
@@ -134,23 +140,37 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlSelectorStateValidator do
   @doc "Prepares HTML directionality defaults before the authored CSS cascade."
   @spec direction_defaults(map(), [map()]) :: map()
   def direction_defaults(node, ancestors) do
-    value = Map.get(Map.get(node, :attributes, %{}), "dir", "") |> String.downcase(:ascii)
+    {value, type} = direction_attributes(node)
     dir? = value in ["ltr", "rtl", "auto"] or node.tag == "bdi"
+    plaintext? = node.tag in ["pre", "textarea"] or type in ~w(text search tel url email)
 
     defaults =
-      if dir?,
-        do: %{direction: if(direction(node, ancestors) == "rtl", do: :rtl, else: :ltr)},
-        else: %{}
+      if dir? or type == "tel" do
+        %{direction: if(direction(node, ancestors, value, type) == "rtl", do: :rtl, else: :ltr)}
+      else
+        %{}
+      end
 
     bidi =
       cond do
         node.tag == "bdo" -> :isolate_override
-        value == "auto" and node.tag in ["pre", "textarea", "input"] -> :plaintext
+        value == "auto" and plaintext? -> :plaintext
         dir? -> :isolate
         true -> :normal
       end
 
     Map.put(defaults, :unicode_bidi, bidi)
+  end
+
+  defp direction_attributes(node) do
+    attributes = Map.get(node, :attributes, %{})
+    value = attributes |> Map.get("dir", "") |> String.downcase(:ascii)
+
+    type =
+      if Map.get(node, :tag) == "input",
+        do: HtmlValidator.input_type(Map.get(attributes, "type", "text"))
+
+    {value, type}
   end
 
   defp inherited_direction(ancestors) do

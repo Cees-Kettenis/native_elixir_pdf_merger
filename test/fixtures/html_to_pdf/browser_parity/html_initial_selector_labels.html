@@ -1,0 +1,32 @@
+<!doctype html><html lang=en><head><meta charset=utf-8><style>
+@page { size:240pt 324pt; margin:0 }
+html,body,form { margin:0; padding:0; font-family:"DejaVu Sans"; font-size:10.5pt; line-height:15pt }
+body { padding:12pt }
+input,textarea { display:none }
+input:in-range + span::after { content:" Inside" }
+input:out-of-range + span::after { content:" Outside" }
+div:has(datalist input:out-of-range) > span::after { content:" Outside" }
+form:invalid > span::after { content:" Invalid" }
+input:placeholder-shown + span::after,textarea:placeholder-shown + span::after { content:" Hint" }
+input:dir(rtl) + span::after,textarea:dir(rtl) + span::after { content:" RTL" }
+</style></head><body>
+<div><input type=number min=1 value=0 readonly><span>LockedLow</span></div>
+<div><input type=number min=1 value=1 readonly><span>LockedExact</span></div>
+<div><input type=date max=2025-01-01 value=2025-01-02 readonly><span>LockedDate</span></div>
+<div><input type=range min=1 value=2 readonly><span>Slider</span></div>
+<div><input type=number min=1 value=0 disabled><span>Disabled</span></div>
+<div><datalist><input type=number min=1 value=0></datalist><span>List</span></div>
+<div><input type=number min=1 value=1><span>Exact</span></div>
+<div><input type=number min=1 value=0><span>Low</span></div>
+<div><input type=date max=2025-01-01 value=2025-01-02><span>Late</span></div>
+<form><input type=checkbox required readonly><span>Exempt</span></form>
+<form><input type=checkbox required><span>Required</span></form>
+<div><input placeholder=""><span>Text</span></div>
+<div><input type=number placeholder=""><span>Number</span></div>
+<div><textarea placeholder=""></textarea><span>Area</span></div>
+<div><input type=checkbox dir=auto value="אב"><span>Box</span></div>
+<div><input type=radio dir=auto value="אב"><span>Radio</span></div>
+<div><input dir=auto value="אב"><span>Word</span></div>
+<div><textarea dir=auto>אב</textarea><span>Note</span></div>
+<div><input type=checkbox dir=rtl><span>Explicit</span></div>
+</body></html>

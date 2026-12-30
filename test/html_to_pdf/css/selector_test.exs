@@ -400,6 +400,46 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.SelectorTest do
     assert styles(html, "")["deep"].color == {0, 0, 1}
   end
 
+  test "automatic direction uses only values of directionality-capable controls" do
+    html = """
+    <div dir=rtl>
+      <input id=box type=CHECKBOX dir=auto value="אב">
+      <input id=radio type=radio dir=auto value="אב">
+      <input id=explicit type=radio dir=rtl value="abc">
+      <input id=tel type=tel value="123">
+      <input id=neutral dir=auto value="123">
+      <input id=latin dir=auto value="abc אב">
+      <input id=fallback type=unknown dir=auto value="אב">
+      <input id=password type=password dir=auto value="אב">
+      <input id=send type=submit dir=auto value="אב">
+      <input type=hidden dir=auto value="אב"><span id=after>Hidden</span>
+      <textarea id=area dir=auto>אב</textarea>
+    </div>
+    """
+
+    nodes =
+      styles(
+        html,
+        "input:dir(ltr){color:red}input:dir(rtl),textarea:dir(rtl),input:dir(rtl)+span{color:blue}"
+      )
+
+    for id <- ~w(box radio tel neutral latin) do
+      assert nodes[id].direction == :ltr, id
+      assert nodes[id].color == {1, 0, 0}, id
+    end
+
+    for id <- ~w(explicit fallback password send area) do
+      assert nodes[id].direction == :rtl, id
+      assert nodes[id].color == {0, 0, 1}, id
+    end
+
+    assert nodes["after"].color == {0, 0, 1}
+    for id <- ~w(box radio password send), do: assert(nodes[id].unicode_bidi == :isolate, id)
+
+    for id <- ~w(neutral latin fallback area),
+        do: assert(nodes[id].unicode_bidi == :plaintext, id)
+  end
+
   test "automatic slot direction follows assigned nodes while sibling selectors use the shadow tree" do
     html = """
     <div><span slot="item" dir="ltr">Ignored</span><span slot="item">שלום</span>
