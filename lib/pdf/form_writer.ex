@@ -30,6 +30,7 @@ defmodule NativeElixirPdfUtilities.Pdf.FormWriter do
         end)
 
       objects = objects ++ editor_objects
+      source_pages = List.to_tuple(context.pages)
 
       groups = Enum.chunk_by(controls, & &1.name)
       # Radio groups may be separated by other controls in the document.
@@ -110,7 +111,7 @@ defmodule NativeElixirPdfUtilities.Pdf.FormWriter do
           {widgets, annots} =
             Enum.with_index(controls, id + 1)
             |> Enum.map_reduce(annots, fn {control, widget_id}, annots ->
-              page = Enum.at(context.pages, control.page - 1)
+              page = elem(source_pages, control.page - 1)
 
               widget = %{
                 "Type" => {:name, "Annot"},

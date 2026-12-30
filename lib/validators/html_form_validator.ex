@@ -2357,8 +2357,13 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
                   end
                 end)
 
+              # Only pages with visible widgets need an appearance index. Group
+              # after applying select opacity and preserve each owner's paint order.
+              appearances = appearance_index(pages, controls)
+              initial = {:ok, [], explicit, %{}}
+
               controls
-              |> Enum.reduce_while({:ok, [], explicit}, fn item, {:ok, fields, names} ->
+              |> Enum.reduce_while(initial, fn item, {:ok, fields, names, groups} ->
                 attributes = item.control.attributes
 
                 name =
@@ -2404,8 +2409,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
                       choice.value
                   end
 
-                page = Enum.at(pages, item.page - 1)
-                {page_width, page_height} = page.size
+                {{page_width, page_height}, owners} = Map.fetch!(appearances, item.page)
 
                 original_page_appearance? =
                   is_map(Map.get(item.box, :clip)) or item.type == "choice" or
@@ -2439,8 +2443,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
                     item.box
                   end
 
-                appearance_boxes =
-                  Enum.filter(page.boxes, &(Map.get(&1, :form_owner) == item.control.id))
+                appearance_boxes = Map.get(owners, item.control.id, [])
 
                 appearance_boxes =
                   if source_page_appearance? do
@@ -2542,7 +2545,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
                     page_height
                   )
 
-                name_validation = validate_field_identity(field, fields)
+                identity = register_field(field, groups)
 
                 cond do
                   range_appearance != :ok ->
@@ -2559,8 +2562,8 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
                     {:halt,
                      error(:invalid_form, "HTML field names cannot contain a period or NUL")}
 
-                  name_validation != :ok ->
-                    {:halt, name_validation}
+                  elem(identity, 0) == :error ->
+                    {:halt, identity}
 
                   field.type == :radio and field.export in ["", "Off"] ->
                     {:halt, error(:invalid_form, "radio export values cannot be empty or Off")}
@@ -2574,11 +2577,12 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
                      )}
 
                   true ->
-                    {:cont, {:ok, [field | fields], MapSet.put(names, name)}}
+                    {:ok, groups} = identity
+                    {:cont, {:ok, [field | fields], MapSet.put(names, name), groups}}
                 end
               end)
               |> case do
-                {:ok, fields, _} ->
+                {:ok, fields, _, _} ->
                   cleaned =
                     Enum.map(pages, fn page ->
                       %{
@@ -2683,13 +2687,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
 
     count = length(root_fields) + Enum.reduce(records, 0, &(length(&1.fields) + &2))
 
-    identities =
-      Enum.reduce_while(root_fields, {:ok, []}, fn field, {:ok, previous} ->
-        case validate_field_identity(field, previous) do
-          :ok -> {:cont, {:ok, [field | previous]}}
-          failure -> {:halt, failure}
-        end
-      end)
+    identities = validate_field_identities(root_fields)
 
     cond do
       identities |> elem(0) == :error ->
@@ -2764,13 +2762,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
                error(:unsupported_form, "a child control cannot repeat in composed artwork")}
 
             true ->
-              identities =
-                Enum.reduce_while(own, {:ok, []}, fn field, {:ok, previous} ->
-                  case validate_field_identity(field, previous) do
-                    :ok -> {:cont, {:ok, [field | previous]}}
-                    failure -> {:halt, failure}
-                  end
-                end)
+              identities = validate_field_identities(own)
 
               if elem(identities, 0) == :error do
                 {:halt, identities}
@@ -2790,24 +2782,51 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
     {:render_resource_limit, failure} -> failure
   end
 
-  # Canonical name and radio ownership rules apply before and after native
-  # document composition. Fields retain the HTML identities until this point.
-  defp validate_field_identity(field, previous) do
-    members =
-      Enum.filter(previous, fn member ->
-        member.name == field.name and
-          (Map.get(field, :html_slice_identity) == nil or
-             Map.get(member, :html_slice_identity) != field.html_slice_identity)
-      end)
+  defp appearance_index(pages, controls) do
+    if controls == [] do
+      %{}
+    else
+      visible = MapSet.new(controls, & &1.page)
+
+      for {page, number} <- Enum.with_index(pages, 1),
+          MapSet.member?(visible, number),
+          into: %{} do
+        HtmlValidator.reserve_render_resource(:max_work, length(page.boxes), :forms)
+        {number, {page.size, Enum.group_by(page.boxes, &Map.get(&1, :form_owner))}}
+      end
+    end
+  end
+
+  defp validate_field_identities(fields) do
+    Enum.reduce_while(fields, {:ok, %{}}, fn field, {:ok, groups} ->
+      case register_field(field, groups) do
+        {:ok, _} = next -> {:cont, next}
+        failure -> {:halt, failure}
+      end
+    end)
+  end
+
+  # A sliced control can contribute multiple widgets. A single field keeps
+  # its slice identity, while a radio group keeps one identity per export.
+  defp register_field(field, groups) do
+    HtmlValidator.reserve_render_resource(:max_work, byte_size(field.name) + 1, :forms)
+    slice = Map.get(field, :html_slice_identity)
+    group = Map.get(groups, field.name)
 
     cond do
-      members != [] and (field.type != :radio or Enum.any?(members, &(&1.type != :radio))) ->
+      group == nil and field.type != :radio ->
+        {:ok, Map.put(groups, field.name, {:single, slice})}
+
+      slice != nil and group == {:single, slice} ->
+        {:ok, groups}
+
+      field.type != :radio or is_tuple(group) ->
         error(
           :invalid_form,
           "duplicate HTML name #{inspect(field.name)}; only radio groups may share a name"
         )
 
-      field.type == :radio and Enum.any?(members, &(&1.html_owner != field.html_owner)) ->
+      group != nil and group.owner != field.html_owner ->
         error(
           :unsupported_form,
           "radio name #{inspect(field.name)} belongs to different HTML form owners; " <>
@@ -2815,7 +2834,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
           source: field.name
         )
 
-      field.type == :radio and Enum.any?(members, &(&1.flags != field.flags)) ->
+      group != nil and group.flags != field.flags ->
         error(
           :unsupported_form,
           "radio group #{inspect(field.name)} mixes enabled and disabled controls; " <>
@@ -2823,17 +2842,24 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
           source: field.name
         )
 
-      field.type == :radio and Enum.any?(members, &(&1.export == field.export)) ->
-        error(:invalid_form, "radio groups require unique export values")
-
       true ->
-        :ok
+        HtmlValidator.reserve_render_resource(:max_work, byte_size(field.export), :forms)
+        group = group || %{owner: field.html_owner, flags: field.flags, exports: %{}}
+
+        if Map.has_key?(group.exports, field.export) and
+             (slice == nil or group.exports[field.export] != slice) do
+          error(:invalid_form, "radio groups require unique export values")
+        else
+          exports = Map.put(group.exports, field.export, slice)
+          {:ok, Map.put(groups, field.name, %{group | exports: exports})}
+        end
     end
   end
 
   defp available_field_name(base, names) do
     Stream.iterate(0, &(&1 + 1))
     |> Enum.find_value(fn suffix ->
+      HtmlValidator.reserve_render_resource(:max_work, byte_size(base) + 1, :forms)
       candidate = if suffix == 0, do: base, else: "#{base}_#{suffix}"
       if MapSet.member?(names, candidate), do: nil, else: candidate
     end)

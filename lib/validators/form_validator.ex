@@ -294,51 +294,49 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
   @doc false
   @spec prepare_flatten(map(), [map()], map() | nil) :: {:ok, [map()]} | {:error, {atom(), map()}}
   def prepare_flatten(context, fields, _form \\ nil) do
-    Enum.flat_map(fields, & &1.widgets)
-    |> Enum.reduce_while({:ok, []}, fn widget, {:ok, acc} ->
-      page = Enum.at(context.pages, widget.page - 1)
+    pages = List.to_tuple(context.pages)
 
-      with {:ok, resources} <- PdfValidator.dictionary(context.document, page.resources || %{}),
-           {:ok, xobjects} <-
-             PdfValidator.dictionary(context.document, Map.get(resources, "XObject", %{})),
-           {:ok, contents} <- PdfValidator.content_references(context.document, page.dictionary),
-           {:ok, annots} <-
-             PdfValidator.optional_entry(context.document, page.dictionary, "Annots", []),
-           {:ok, placement} <-
-             flatten_placement(context.document, widget, %{
-               widget: widget,
-               page: page,
-               resources: Map.put(resources, "XObject", xobjects),
-               contents: contents,
-               annots: annots
-             }) do
-        {:cont, {:ok, [placement | acc]}}
+    fields
+    |> Enum.flat_map(& &1.widgets)
+    |> Enum.group_by(& &1.page)
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.reduce_while({:ok, []}, fn {number, widgets}, {:ok, acc} ->
+      page = elem(pages, number - 1)
+
+      with {:ok, placements} <- page_placements(context.document, page, widgets),
+           {:ok, ordered} <- order_flattened_widgets(context.document, placements) do
+        {:cont, {:ok, [ordered | acc]}}
       else
-        {:error, _} = failure -> {:halt, failure}
+        {:error, {reason, diagnostic}} ->
+          {:halt,
+           {:error, {reason, Diagnostics.with_context(diagnostic, source: "page #{number}")}}}
       end
     end)
     |> case do
-      {:ok, placements} ->
-        placements
-        |> Enum.group_by(& &1.widget.page)
-        |> Enum.sort_by(&elem(&1, 0))
-        |> Enum.reduce_while({:ok, []}, fn {page, placements}, {:ok, pages} ->
-          case order_flattened_widgets(context.document, placements) do
-            {:ok, ordered} ->
-              {:cont, {:ok, [ordered | pages]}}
+      {:ok, pages} -> {:ok, pages |> Enum.reverse() |> List.flatten()}
+      error -> error
+    end
+  end
 
-            {:error, {reason, diagnostic}} ->
-              {:halt,
-               {:error, {reason, Diagnostics.with_context(diagnostic, source: "page #{page}")}}}
-          end
-        end)
-        |> case do
-          {:ok, pages} -> {:ok, pages |> Enum.reverse() |> List.flatten()}
-          error -> error
+  defp page_placements(document, page, widgets) do
+    with {:ok, placement} <- flatten_page(document, page),
+         {:ok, annots} <- PdfValidator.optional_entry(document, page.dictionary, "Annots", []) do
+      Enum.reduce_while(widgets, {:ok, []}, fn widget, {:ok, acc} ->
+        base = Map.merge(placement, %{widget: widget, annots: annots})
+
+        case flatten_placement(document, widget, base) do
+          {:ok, placed} -> {:cont, {:ok, [placed | acc]}}
+          error -> {:halt, error}
         end
+      end)
+    end
+  end
 
-      failure ->
-        failure
+  defp flatten_page(document, page) do
+    with {:ok, resources} <- PdfValidator.dictionary(document, page.resources || %{}),
+         {:ok, xobjects} <- PdfValidator.dictionary(document, Map.get(resources, "XObject", %{})),
+         {:ok, contents} <- PdfValidator.content_references(document, page.dictionary) do
+      {:ok, %{page: page, resources: Map.put(resources, "XObject", xobjects), contents: contents}}
     end
   end
 
@@ -459,12 +457,7 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
   @doc "Prepares a canonically validated ordered static native appearance using the shared AP placement rule."
   @spec prepare_static_placement(map(), map()) :: {:ok, map()} | {:error, {atom(), map()}}
   def prepare_static_placement(context, static) do
-    with {:ok, resources} <-
-           PdfValidator.dictionary(context.document, static.page.resources || %{}),
-         {:ok, xobjects} <-
-           PdfValidator.dictionary(context.document, Map.get(resources, "XObject", %{})),
-         {:ok, contents} <-
-           PdfValidator.content_references(context.document, static.page.dictionary) do
+    with {:ok, placement} <- flatten_page(context.document, static.page) do
       widget = %{
         ref: static.ref,
         dictionary: static.dictionary,
@@ -477,13 +470,11 @@ defmodule NativeElixirPdfUtilities.Validators.FormValidator do
         hidden: PdfAnnotationValidator.hidden_on_screen?({:name, "Widget"}, static.flags)
       }
 
-      flatten_placement(context.document, widget, %{
-        widget: widget,
-        page: static.page,
-        resources: Map.put(resources, "XObject", xobjects),
-        contents: contents,
-        annots: static.annots
-      })
+      flatten_placement(
+        context.document,
+        widget,
+        Map.merge(placement, %{widget: widget, annots: static.annots})
+      )
     end
   end
 

@@ -714,6 +714,86 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.DocumentDefaultsAndValidationGlobal
     end)
   end
 
+  test "control appearance and radio indexes share the form work allowance" do
+    html =
+      Enum.map_join(1..32, fn index ->
+        "<input type=checkbox name=c#{index}><input type=radio name=r value=v#{index}>"
+      end)
+
+    assert {:ok, dom} = HtmlParser.parse_detailed(html)
+    assert {:ok, tree} = Style.compute_detailed(dom)
+    assert {:ok, layout} = Layout.layout(tree)
+    page = %{size: layout.page_size, boxes: layout.boxes}
+    opts = [__retain_html_identity__: true]
+
+    prepare = fn ->
+      HtmlValidator.with_render_budget(fn -> HtmlFormValidator.prepare([page], opts) end)
+    end
+
+    # One box pass plus one identity per control and the name/export bytes.
+    work = length(page.boxes) + Enum.sum(for i <- 1..32, do: 2 + byte_size("c#{i}rv#{i}"))
+    limits = Limits.effective()
+    Limits.install(%{limits | max_work: work})
+    assert {:ok, _, fields} = prepare.()
+    assert length(fields) == 64
+
+    for field <- fields do
+      expected = Enum.filter(page.boxes, &(Map.get(&1, :form_owner) == field.html_control_id))
+      assert expected != [] and field.appearance.boxes == expected
+    end
+
+    for budget <- [1, work - 1] do
+      Limits.install(%{limits | max_work: budget})
+      assert {:error, {:resource_limit_exceeded, diagnostic}} = prepare.()
+      assert diagnostic.stage == :forms and diagnostic.message =~ "max_work"
+    end
+  end
+
+  test "repeated slices keep a single identity per field and radio export" do
+    with_child_fields(
+      "<input name=editor><input type=radio name=r value=a><input type=radio name=r value=b>",
+      fn surface, fields ->
+        assert {:ok, descriptor} = EmbeddedFormValidator.issue(surface.context, fields)
+        assert {:ok, slice} = EmbeddedFormValidator.issue_slice(descriptor)
+
+        pages =
+          for widgets <- [descriptor, slice] do
+            group = %{
+              type: :drawing_group,
+              width: 180,
+              height: 100,
+              transform: {1, 0, 0, 1, 0, 0},
+              boxes: [],
+              embedded_widgets: widgets
+            }
+
+            %{size: {180, 100}, boxes: [group]}
+          end
+
+        assert {:ok, normalized} = WriterValidator.prepare(pages, [])
+        assert {:ok, merged} = HtmlFormValidator.merge_composition(normalized.pages, [], [])
+
+        assert Enum.map(merged, &{&1.name, &1.page}) ==
+                 for(
+                   page <- [1, 2],
+                   name <- ~w(CHILD_1_editor CHILD_1_r CHILD_1_r),
+                   do: {name, page}
+                 )
+
+        [first, second] = normalized.pages
+        [start, finish] = first.boxes
+        [editor, a, b] = start.embedded_widgets.fields
+        duplicate = put_in(start.embedded_widgets.fields, [editor, a, %{b | export: a.export}])
+        pages = [%{first | boxes: [duplicate, finish]}, second]
+
+        assert {:error, {:invalid_form, diagnostic}} =
+                 HtmlFormValidator.merge_composition(pages, [], [])
+
+        assert diagnostic.stage == :forms and diagnostic.message =~ "unique export values"
+      end
+    )
+  end
+
   test "appearance text exhaustion retains its shared resource failure" do
     assert {:ok, dom} = HtmlParser.parse_detailed("<input name=actual value='Actual value'>")
     assert {:ok, tree} = Style.compute_detailed(dom)

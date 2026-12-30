@@ -65,6 +65,8 @@ defmodule NativeElixirPdfUtilities.Pdf.AttachmentWriter do
     catalog = Map.put(context.catalog, "Names", names)
     {id, generation} = context.catalog_ref
 
+    pages = if map_size(associations) > 0, do: List.to_tuple(context.pages)
+
     {catalog, objects} =
       Enum.reduce(associations, {catalog, objects}, fn {location, new}, {catalog, objects} ->
         refs = Map.get(existing.associations, location, []) ++ Enum.reverse(new)
@@ -74,7 +76,7 @@ defmodule NativeElixirPdfUtilities.Pdf.AttachmentWriter do
             {Map.put(catalog, "AF", refs), objects}
 
           {:page, number} ->
-            %{ref: {id, generation}, dictionary: dictionary} = Enum.at(context.pages, number - 1)
+            %{ref: {id, generation}, dictionary: dictionary} = elem(pages, number - 1)
             {catalog, [{id, generation, {:value, Map.put(dictionary, "AF", refs)}} | objects]}
         end
       end)

@@ -366,6 +366,24 @@ defmodule NativeElixirPdfUtilities.MetadataStructureAssociationsTest do
     assert {:ok, "notes\n"} = Attachments.extract(merged, "note.txt")
   end
 
+  test "out-of-order page associations preserve multiple files on the last page" do
+    files =
+      for {name, number} <- [{"a", 2}, {"b", 1}, {"c", 2}] do
+        %{
+          filename: name <> ".txt",
+          bytes: name,
+          association: {:page, number},
+          relationship: :data
+        }
+      end
+
+    assert {:ok, output} = Attachments.embed(pdf(), files, pdf_version: 2)
+    assert {:ok, listed} = Attachments.list(output)
+
+    assert Enum.map(listed, &{&1.filename, &1.associations}) ==
+             Enum.map(files, &{&1.filename, [&1.association]})
+  end
+
   test "merge checks filenames in document and page associations alongside the name tree" do
     document =
       pdf(
