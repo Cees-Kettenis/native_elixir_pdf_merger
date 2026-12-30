@@ -219,6 +219,10 @@ defmodule NativeElixirPdfUtilities.TokenizerTest do
     cases = [
       {"<< /Metadata << /Length 1 >> /Length 3 >> stream\nabc\nendstream", :length},
       {"<< /Length 3 /Metadata << /Length 1 >> >> stream\nabc\nendstream", :length},
+      {"<< /List [[/Length 1]] /Length 3 >> stream\nabc\nendstream", :length},
+      {"<< /Length [/Length 1] >> stream\nabc\nendstream", :scanned},
+      {"<< /Length 1 >> endobj stream\nabc\nendstream", :scanned},
+      {"<< /List [/Length 1] /Hint /Length >> stream\nabc\nendstream", :scanned},
       {"<< /Metadata << /Length 1 >> >> stream\nabc\nendstream", :scanned}
     ]
 

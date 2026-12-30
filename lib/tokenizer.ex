@@ -150,7 +150,16 @@ defmodule NativeElixirPdfUtilities.Tokenizer do
             PdfValidator.charge_reader_token(state.pos - st.pos)
         end
 
-        success
+        cond do
+          state.length_scopes != [] or token == :dict_start ->
+            {token, track_dictionary(state, token)}
+
+          token != :stream and (state.last_length != nil or state.last_length_ref != nil) ->
+            {token, %{state | last_length: nil, last_length_ref: nil}}
+
+          true ->
+            success
+        end
     end
   end
 
@@ -359,9 +368,7 @@ defmodule NativeElixirPdfUtilities.Tokenizer do
     st1 = bump(st, 1)
     {bytes, st2} = take_until_delim(st1)
 
-    name = decode_name(bytes)
-    st2 = put_last_name(st2, name)
-    {{:name, name}, st2}
+    {{:name, decode_name(bytes)}, st2}
   end
 
   # Decode a PDF name byte sequence (handles #xx hex escapes) into a binary.
@@ -548,8 +555,7 @@ defmodule NativeElixirPdfUtilities.Tokenizer do
   # Parse either a dict start '<<' or a hex string '<...>'.
   defp parse_lt(%__MODULE__{} = st) do
     if st.pos + 1 < st.size and :binary.at(st.bin, st.pos + 1) == ?< do
-      st2 = bump(st, 2)
-      {:dict_start, inc_dict_depth(st2)}
+      {:dict_start, bump(st, 2)}
     else
       parse_hex_string(bump(st, 1))
     end
@@ -614,9 +620,7 @@ defmodule NativeElixirPdfUtilities.Tokenizer do
   # Parse a dict end '>>' (finalizing pending /Length) or flag an unexpected single '>'.
   defp parse_gt(%__MODULE__{} = st) do
     if st.pos + 1 < st.size and :binary.at(st.bin, st.pos + 1) == ?> do
-      st2 = bump(st, 2)
-      st3 = close_length_scope(st2)
-      {:dict_end, dec_dict_depth(st3)}
+      {:dict_end, bump(st, 2)}
     else
       {{:error, {:unexpected_gt, st.pos}}, bump(st, 1)}
     end
@@ -657,8 +661,7 @@ defmodule NativeElixirPdfUtilities.Tokenizer do
         {:startxref, st2}
 
       "R" ->
-        st3 = maybe_capture_length_ref_on_R(st2)
-        {:R, st3}
+        {:R, st2}
 
       "true" ->
         {true, st2}
@@ -677,9 +680,6 @@ defmodule NativeElixirPdfUtilities.Tokenizer do
   # Interpret a bareword as a PDF integer or real, retaining the start of invalid numbers.
   defp parse_number_from_word(word, st) do
     case PdfValidator.parse_numeric_token(word) do
-      {:ok, {:int, integer} = token} ->
-        {token, maybe_capture_length_int(st, integer)}
-
       {:ok, token} ->
         {token, st}
 
@@ -843,115 +843,57 @@ defmodule NativeElixirPdfUtilities.Tokenizer do
     end
   end
 
-  # ===== State helpers =====
-
-  # Track nested dictionary depth and give each dictionary its own /Length state.
-  defp inc_dict_depth(%__MODULE__{} = st) do
-    scope = %{
-      last_name: nil,
-      length: nil,
-      length_ref: nil,
-      pending_first: nil,
-      pending_second: nil
-    }
-
-    %{st | dict_depth: st.dict_depth + 1, length_scopes: [scope | st.length_scopes]}
-  end
-
-  defp dec_dict_depth(%__MODULE__{} = st) do
-    %{st | dict_depth: max(st.dict_depth - 1, 0)}
-  end
-
-  # Remember the last seen name; special handling for /Length to latch following number/ref.
-  defp put_last_name(%__MODULE__{} = st, name) do
-    case st.length_scopes do
-      [scope | scopes] ->
-        scope = finalize_length_scope(scope)
-
-        scope =
-          if name == "Length" do
-            %{
-              scope
-              | last_name: name,
-                pending_first: nil,
-                pending_second: nil,
-                length_ref: nil
-            }
-          else
-            %{scope | last_name: name}
-          end
-
-        %{st | length_scopes: [scope | scopes]}
-
-      [] ->
-        st
-    end
-  end
-
-  # If inside a dict and after /Length, capture an immediate integer as the stream length.
-  defp maybe_capture_length_int(%__MODULE__{} = st, int_val) do
-    case st.length_scopes do
-      [%{last_name: "Length"} = scope | scopes] ->
-        scope =
-          cond do
-            is_nil(scope.pending_first) -> %{scope | pending_first: int_val}
-            is_nil(scope.pending_second) -> %{scope | pending_second: int_val}
-            true -> scope
-          end
-
-        %{st | length_scopes: [scope | scopes]}
-
-      _ ->
-        st
-    end
-  end
-
-  # If we saw two ints followed by R after /Length, store it as an indirect reference hint.
-  defp maybe_capture_length_ref_on_R(%__MODULE__{} = st) do
-    case st.length_scopes do
-      [
-        %{last_name: "Length", pending_first: first, pending_second: second} = scope
-        | scopes
-      ]
-      when is_integer(first) and is_integer(second) ->
-        scope = %{
-          scope
-          | length_ref: {first, second},
-            pending_first: nil,
-            pending_second: nil
-        }
-
-        %{st | length_scopes: [scope | scopes]}
-
-      _ ->
-        st
-    end
-  end
-
-  # Publish only the /Length belonging to the dictionary that just closed.
-  defp close_length_scope(%__MODULE__{} = st) do
-    case st.length_scopes do
-      [scope | scopes] ->
-        scope = finalize_length_scope(scope)
-
+  # A dictionary or array consumes one value in its parent. Only names in
+  # key position can introduce a length, and only the outer dictionary can
+  # describe a stream. Keep tracking separate from object syntax validation.
+  defp track_dictionary(st, token) do
+    case {token, st.length_scopes} do
+      {:dict_start, scopes} ->
         %{
           st
-          | length_scopes: scopes,
-            last_length: scope.length,
-            last_length_ref: scope.length_ref
+          | dict_depth: st.dict_depth + 1,
+            length_scopes: [:key | scopes],
+            last_length: nil,
+            last_length_ref: nil
         }
 
-      [] ->
-        %{st | last_length: nil, last_length_ref: nil}
+      {:dict_end, [scope]} ->
+        {length, ref} =
+          case scope do
+            {:integer, n} -> {n, nil}
+            {:direct, n} -> {n, nil}
+            {:indirect, ref} -> {nil, ref}
+            _ -> {nil, nil}
+          end
+
+        %{st | dict_depth: 0, length_scopes: [], last_length: length, last_length_ref: ref}
+
+      {:dict_end, [_, parent | rest]} ->
+        %{st | dict_depth: st.dict_depth - 1, length_scopes: [length_step(parent, token) | rest]}
+
+      {_, [scope | rest]} ->
+        next = length_step(scope, token)
+        if next == scope, do: st, else: %{st | length_scopes: [next | rest]}
     end
   end
 
-  defp finalize_length_scope(scope) do
-    if scope.last_name == "Length" and is_nil(scope.length_ref) and is_nil(scope.length) and
-         is_integer(scope.pending_first) do
-      %{scope | length: scope.pending_first, pending_first: nil, pending_second: nil}
-    else
-      scope
+  # After the first integer, only another integer immediately followed by R
+  # can turn a direct length into an indirect reference.
+  defp length_step(scope, token) do
+    case {scope, token} do
+      {:key, {:name, "Length"}} -> :length
+      {:key, {:name, _}} -> :value
+      {:length, {:int, n}} -> {:integer, n}
+      {{:integer, n}, {:int, gen}} -> {:pair, n, gen}
+      {{:integer, n}, _} -> {:direct, n}
+      {{:pair, n, gen}, :R} -> {:indirect, {n, gen}}
+      {{:pair, _, _}, _} -> :key
+      {state, :lbracket} when state in [:value, :length] -> {:array, 1}
+      {{:array, depth}, :lbracket} -> {:array, depth + 1}
+      {{:array, 1}, :rbracket} -> :key
+      {{:array, depth}, :rbracket} -> {:array, depth - 1}
+      {state, _} when state in [:value, :length] -> :key
+      _ -> scope
     end
   end
 end

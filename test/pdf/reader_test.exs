@@ -657,17 +657,19 @@ defmodule NativeElixirPdfUtilities.Pdf.ReaderGlobalStateTest do
       assert diagnostic.message =~ "object 3 0"
     end
 
-    malformed_prefix =
-      pdf([
-        {1, "<< /Type /Catalog /Pages 2 0 R >>"},
-        {2, "<< /Type /Pages /Kids [] /Count 0 >>"},
-        {3, "<< /Length 4 0 R >> false\nstream\nabc\nendstream"},
-        {4, "3"}
-      ])
+    for prefix <- ["<< /Length 4 0 R >> false", "false << /Length 4 0 R >>"] do
+      malformed_prefix =
+        pdf([
+          {1, "<< /Type /Catalog /Pages 2 0 R >>"},
+          {2, "<< /Type /Pages /Kids [] /Count 0 >>"},
+          {3, "#{prefix}\nstream\nabc\nendstream"},
+          {4, "3"}
+        ])
 
-    assert {:error, {:invalid_pdf_input, diagnostic}} = Reader.read(malformed_prefix)
-    assert diagnostic.stage == :object
-    assert diagnostic.message =~ "indirect object boundary is malformed"
+      assert {:error, {:invalid_pdf_input, diagnostic}} = Reader.read(malformed_prefix)
+      assert diagnostic.stage == :object
+      assert diagnostic.message =~ "indirect object boundary is malformed"
+    end
   end
 
   test "uses the stream dictionary Length instead of nested Length keys" do
@@ -689,6 +691,31 @@ defmodule NativeElixirPdfUtilities.Pdf.ReaderGlobalStateTest do
     for input <- [direct, indirect] do
       assert {:ok, document} = Reader.read(input)
       assert Reader.decoded_stream(document, {:ref, {3, 0}}) == {:ok, "abc"}
+    end
+  end
+
+  test "only the stream dictionary Length key determines the complete data boundary" do
+    stream = "before\nendstream\nendobj\nafter"
+    size = byte_size(stream)
+
+    for length <- [Integer.to_string(size), "4 0 R"],
+        other <- [
+          "/List [/Length 1]",
+          "/List [[/L#65ngth 1] << /Length 2 >> /Length 2 0 R]",
+          "/Hint /Length",
+          "/Hint /Length /Other 2 0 R /Values [(a) false null]"
+        ],
+        entries <- ["#{other} /L#65ngth #{length}", "/Length #{length} #{other}"] do
+      input =
+        pdf([
+          {1, "<< /Type /Catalog /Pages 2 0 R >>"},
+          {2, "<< /Type /Pages /Kids [] /Count 0 >>"},
+          {3, stream_object(entries, stream, false)},
+          {4, Integer.to_string(size)}
+        ])
+
+      assert {:ok, document} = Reader.read(input)
+      assert Reader.decoded_stream(document, {:ref, {3, 0}}) == {:ok, stream}
     end
   end
 
