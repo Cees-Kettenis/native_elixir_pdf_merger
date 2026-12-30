@@ -1689,26 +1689,31 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
         &Keyword.has_key?(opts, &1)
       )
 
-    if private_option != nil do
-      Diagnostics.error(
-        :options,
-        :invalid_options,
-        "HTML link preparation contexts and target descriptors are internal stage data; supply canonical page destinations to the PDF writer",
-        operation: :write_pdf,
-        module: __MODULE__,
-        source: Atom.to_string(private_option)
-      )
-    else
-      case {Keyword.get(opts, :compress_streams, true), Keyword.get(opts, :subset_fonts, true)} do
-        {compress?, subset?} when is_boolean(compress?) and is_boolean(subset?) ->
-          :ok
+    cond do
+      private_option != nil ->
+        Diagnostics.error(
+          :options,
+          :invalid_options,
+          "HTML link preparation contexts and target descriptors are internal stage data; supply canonical page destinations to the PDF writer",
+          operation: :write_pdf,
+          module: __MODULE__,
+          source: Atom.to_string(private_option)
+        )
 
-        {compress?, _subset?} when not is_boolean(compress?) ->
-          Diagnostics.error(:options, :invalid_options, "compress_streams must be a boolean")
+      not is_boolean(Keyword.get(opts, :tagged, false)) ->
+        Diagnostics.error(:options, :invalid_options, "tagged must be a boolean")
 
-        _ ->
-          Diagnostics.error(:options, :invalid_options, "subset_fonts must be a boolean")
-      end
+      Keyword.has_key?(opts, :lang) and not LanguageValidator.valid_identifier?(opts[:lang]) ->
+        Diagnostics.error(:options, :invalid_options, "lang must be a valid language tag")
+
+      not is_boolean(Keyword.get(opts, :compress_streams, true)) ->
+        Diagnostics.error(:options, :invalid_options, "compress_streams must be a boolean")
+
+      not is_boolean(Keyword.get(opts, :subset_fonts, true)) ->
+        Diagnostics.error(:options, :invalid_options, "subset_fonts must be a boolean")
+
+      true ->
+        :ok
     end
   end
 
@@ -7309,21 +7314,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
              Keyword.get(opts, :forms, :interactive),
              :options
            ),
-         :ok <- validate_tagging_options(opts),
          do: validate_style_options(opts, font_options_result)
-  end
-
-  defp validate_tagging_options(opts) do
-    cond do
-      not is_boolean(Keyword.get(opts, :tagged, false)) ->
-        Diagnostics.error(:options, :invalid_options, "tagged must be a boolean")
-
-      Keyword.has_key?(opts, :lang) and not LanguageValidator.valid_identifier?(opts[:lang]) ->
-        Diagnostics.error(:options, :invalid_options, "lang must be a valid language tag")
-
-      true ->
-        :ok
-    end
   end
 
   defp validate_style_options(opts, font_options_result) do

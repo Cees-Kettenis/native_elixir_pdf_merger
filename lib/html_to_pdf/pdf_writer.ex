@@ -196,7 +196,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
              {font_resources, next_object_id} <- font_resources(pages, 3),
              {:ok, font_resources} <-
                subset_font_resources(font_resources, context.subset_fonts) do
-          tagged? = Keyword.get(opts, :tagged) == true
+          tagged? = Keyword.get(opts, :tagged, false)
           pdf = pages_to_pdf(pages, context, font_resources, next_object_id, tagged?)
 
           with {:ok, pdf} <- write_controls(pdf, controls),

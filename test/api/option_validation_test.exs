@@ -2,7 +2,8 @@ defmodule NativeElixirPdfUtilities.OptionValidationTest do
   use ExUnit.Case, async: true
 
   alias NativeElixirPdfUtilities.{HtmlToPdf, Stamp, Text}
-  alias HtmlToPdf.PdfWriter
+  alias HtmlToPdf.{HtmlParser, Layout, Pagination, PdfWriter, Style}
+  alias NativeElixirPdfUtilities.Pdf.Reader
 
   @tag :tmp_dir
   test "text and stamp operations reject repeated keys before consuming a password", %{
@@ -63,6 +64,42 @@ defmodule NativeElixirPdfUtilities.OptionValidationTest do
 
     assert_invalid_options(PdfWriter.render(pages, pdf_verison: 2), :write_pdf)
     assert File.read!(destination) == "original"
+  end
+
+  test "style, writer and renderer reject invalid tagging and language options consistently" do
+    html = "<h1 style='display:contents'>Title</h1>"
+    assert {:ok, dom} = HtmlParser.parse_detailed(html)
+    assert {:ok, tree} = Style.compute_detailed(dom, tagged: false)
+    assert {:ok, layout} = Layout.layout(tree)
+    assert {:ok, pages} = Pagination.paginate(layout)
+
+    for {option, opts} <- [
+          tagged: [tagged: "false", lang: "en"],
+          tagged: [tagged: nil],
+          lang: [tagged: true, lang: <<255>>],
+          lang: [tagged: true, lang: "??"],
+          lang: [tagged: true, lang: ""],
+          lang: [tagged: false, lang: nil]
+        ] do
+      assert {:error,
+              {:invalid_options, %{stage: :options, reason: :invalid_options, message: message}}} =
+               Style.compute_detailed(dom, opts)
+
+      assert message =~ Atom.to_string(option)
+      assert_invalid_options(HtmlToPdf.render(html, opts), :render)
+      assert_invalid_options(PdfWriter.render(pages, opts), :write_pdf)
+    end
+
+    assert {:ok, plain} = PdfWriter.render(pages, tagged: false)
+    assert {:ok, context} = Reader.read_validated(plain)
+    refute Map.has_key?(context.catalog, "StructTreeRoot")
+
+    assert {:ok, tagged} = PdfWriter.render(pages, tagged: true, lang: "en-GB")
+    assert {:ok, %{pages: [page]} = context} = Reader.read_validated(tagged)
+    assert context.catalog["Lang"] == {:string, "en-GB"}
+    assert Map.has_key?(context.catalog, "StructTreeRoot")
+    assert {:ok, stream} = Reader.decoded_stream(context.document, page.dictionary["Contents"])
+    assert stream =~ "/Artifact BMC"
   end
 
   test "nested page furniture definitions retain the last template for each position and variant" do
