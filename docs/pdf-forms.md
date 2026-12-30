@@ -36,7 +36,8 @@ File.write!("completed.pdf", flattened)
 
 ## HTML field names and compatibility
 
-Controls become editable fields by default. Use `forms: :static` for artwork only.
+By default, supported controls become PDF fields. Use `forms: :static` to
+print the initial appearance of all controls without creating fields.
 
 | HTML control | PDF field |
 | --- | --- |
@@ -49,7 +50,17 @@ Controls become editable fields by default. Use `forms: :static` for artwork onl
 | Hidden input | No output |
 
 Missing or unknown input types use Text. Type names ignore case, but whitespace
-is not trimmed. See [other control restrictions](html-to-pdf-compatibility.md#forms).
+is not trimmed.
+
+In the default interactive mode, any of these controls causes the whole
+render to fail with `:unsupported_form` unless the exception below applies.
+
+| Input | Exception |
+| --- | --- |
+| `range`, `color` | Disabled inputs become read-only text fields |
+| `date`, `month`, `week`, `time`, `datetime-local` | Disabled or read-only inputs become read-only text fields |
+| `text`, `search`, `tel`, `url`, `email` or `number` whose `list` resolves to a `datalist` | Disabled or read-only inputs become read-only text fields |
+| `file`, `image` | Disabled inputs print as artwork without a field |
 
 ### Field names
 

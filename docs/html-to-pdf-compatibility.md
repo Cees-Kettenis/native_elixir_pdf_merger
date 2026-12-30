@@ -74,10 +74,11 @@ Suppressed controls produce no PDF widget. Eager images still need a valid sourc
 
 Text inputs, textareas, checkboxes, radios and supported selects become
 editable fields. Use `forms: :static` to print their values as artwork.
-Buttons print as artwork and hidden inputs produce no output. Sliders and
-date/time pickers lack editable PDF controls. Editable controls in child
-documents cannot repeat across pages or in headers and footers.
-[PDF forms](pdf-forms.md)
+Buttons print as artwork and hidden inputs produce no output. Some inputs,
+including enabled sliders, cause the default render to fail with
+`:unsupported_form`. See [input restrictions and exceptions](pdf-forms.md#html-field-names-and-compatibility).
+Editable controls in child documents cannot repeat across pages or in headers
+and footers.
 
 ## CSS support
 
