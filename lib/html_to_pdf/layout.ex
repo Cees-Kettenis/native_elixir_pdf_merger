@@ -2669,6 +2669,17 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Layout do
                   height: box_height
                 })
 
+              # Outside markers follow the used border edge, including auto margins.
+              boxes =
+                case block do
+                  %{_outside_marker: marker} ->
+                    outside_marker_boxes(marker, style, boxes, box_x, box_width, content_top) ++
+                      boxes
+
+                  _ ->
+                    boxes
+                end
+
               {:ok, boxes, next_y}
 
             {:error, reason} ->
@@ -12197,85 +12208,123 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Layout do
         block_style
       end
 
-    with {:ok, boxes, next_y} <-
-           do_layout_block(%{item | style: block_style, children: content}, x, y, width) do
-      marker_boxes =
-        if inside? or markers == [] do
-          []
-        else
-          margin = Map.get(style, :margin, edges(0.0))
-          padding = Map.get(style, :padding, edges(0.0))
-          borders = Map.get(style, :border_widths, edges(0.0))
-          content_top = y - margin.top - borders.top - padding.top
+    block = %{item | style: block_style, children: content}
 
-          first_text =
-            Enum.find(boxes, &(&1.type == :text and not Map.get(&1, :out_of_flow, false)))
+    block =
+      if inside? or markers == [],
+        do: block,
+        else: Map.put(block, :_outside_marker, {markers, marker_style, index})
 
-          baseline =
-            if first_text, do: first_text.y, else: content_top - text_baseline_depth(style)
+    do_layout_block(block, x, y, width)
+  end
 
-          metadata =
-            if first_text,
-              do:
-                Map.take(first_text, [
-                  :flow_id,
-                  :fragment_id,
-                  :fragment_lines,
-                  :fieldset_ancestors,
-                  :break_before,
-                  :break_after,
-                  :break_inside
-                ]),
-              else: Map.put(break_metadata(style), :flow_id, {:list_item, x, y, index})
+  defp outside_marker_boxes({markers, marker_style, index}, style, boxes, x, width, content_top) do
+    first_text =
+      Enum.find(boxes, &(&1.type == :text and not Map.get(&1, :out_of_flow, false)))
 
-          {:ok, marker_runs} = inline_runs(markers, marker_style)
-          [line_runs] = inline_lines(marker_runs, nil)
+    baseline =
+      if first_text, do: first_text.y, else: content_top - text_baseline_depth(style)
 
-          custom_marker =
-            Map.get(style, :_marker_content, false) or
-              is_binary(Map.get(style, :list_marker_type)) or
-              is_tuple(Map.get(style, :list_marker_type))
+    metadata =
+      if first_text,
+        do:
+          Map.take(first_text, [
+            :flow_id,
+            :fragment_id,
+            :fragment_lines,
+            :fieldset_ancestors,
+            :break_before,
+            :break_after,
+            :break_inside
+          ]),
+        else: Map.put(break_metadata(style), :flow_id, {:list_item, x, content_top, index})
 
-          # The outside marker occupies the authored suffix even when a line trim omits its ink.
-          measured_runs = if custom_marker, do: marker_runs, else: line_runs
-          total_width = Enum.reduce(measured_runs, 0.0, &(&2 + inline_run_width(&1, nil)))
+    {:ok, marker_runs} = inline_runs(markers, marker_style)
+    marker_lines = inline_lines(marker_runs, nil)
 
-          gap_width =
-            cond do
-              custom_marker ->
-                0.0
+    custom_marker =
+      Map.get(style, :_marker_content, false) or
+        is_binary(Map.get(style, :list_marker_type)) or
+        is_tuple(Map.get(style, :list_marker_type))
 
-              :maps.get(:list_style_image, style, nil) != nil ->
-                5.25
+    gap_width =
+      cond do
+        custom_marker ->
+          0.0
 
-              true ->
-                text_width(" ", marker_style)
-            end
+        :maps.get(:list_style_image, style, nil) != nil ->
+          5.25
 
-          marker_x = x + margin.left - total_width - gap_width
+        true ->
+          text_width(" ", marker_style)
+      end
 
-          {marker_boxes, _} =
-            Enum.map_reduce(line_runs, marker_x, fn marker, current_x ->
-              marker_width = inline_run_width(marker, nil)
+    rtl? = :maps.get(:direction, style, :ltr) == :rtl
+    edge = if rtl?, do: x + width + gap_width, else: x - gap_width
 
-              boxes =
-                inline_run_boxes(
-                  marker,
-                  current_x,
-                  content_top,
-                  baseline,
-                  marker_width,
-                  metadata
-                )
+    case marker_lines do
+      [line] ->
+        # Preserve authored suffix space removed by line trimming, but
+        # never measure a terminal forced break as a glyph.
+        measured =
+          if custom_marker and not Enum.any?(marker_runs, &String.ends_with?(&1.text, "\n")),
+            do: marker_runs,
+            else: line
 
-              {boxes, current_x + marker_width}
-            end)
+        marker_x =
+          cond do
+            not rtl? -> edge - marker_width(measured)
+            custom_marker -> edge + marker_width(measured) - marker_width(line)
+            true -> edge
+          end
 
-          List.flatten(marker_boxes)
-        end
+        marker_line_boxes(line, marker_x, content_top, baseline, metadata)
 
-      {:ok, marker_boxes ++ boxes, next_y}
+      lines ->
+        # Outside lines share a start-aligned box as wide as the
+        # longest line. Only the first baseline follows the item.
+        widths = Enum.map(lines, &marker_width/1)
+        widest = Enum.max(widths)
+
+        {painted, _} =
+          Enum.zip(lines, widths)
+          |> Enum.flat_map_reduce(0.0, fn {line, advance}, offset ->
+            left = if rtl?, do: edge + widest - advance, else: edge - widest
+
+            boxes =
+              marker_line_boxes(line, left, content_top - offset, baseline - offset, metadata)
+
+            {boxes, offset + inline_line_height(line, marker_style, nil)}
+          end)
+
+        painted
     end
+  end
+
+  defp marker_width(runs), do: Enum.reduce(runs, 0.0, &(&2 + inline_run_width(&1, nil)))
+
+  defp marker_line_boxes(line, left, top, baseline, metadata) do
+    line =
+      case line do
+        [%{bidi_characters: _} | _] ->
+          NativeElixirPdfUtilities.HtmlToPdf.InlineBidi.position(
+            line,
+            left,
+            &inline_run_width(&1, nil)
+          )
+
+        _ ->
+          line
+      end
+
+    {boxes, _} =
+      Enum.flat_map_reduce(line, left, fn run, current_x ->
+        x = :maps.get(:_bidi_x, run, current_x)
+        width = inline_run_width(run, nil)
+        {inline_run_boxes(run, x, top, baseline, width, metadata), x + width}
+      end)
+
+    boxes
   end
 
   # Truncation consumes the same selected-font runs, source scalars and shaped

@@ -884,6 +884,24 @@ defmodule NativeElixirPdfUtilities.Validators.CssValueValidator do
       end
 
     with {:ok, style} <- result,
+         # HTML's 40px list indent follows the computed inline start. Install
+         # it before author edges and keep the same default for CSS revert.
+         style =
+           (case style do
+              %{_list_indent: field, _cascade_ua: ua} ->
+                side =
+                  NativeElixirPdfUtilities.Validators.CssLogicalValidator.axes(style).inline_start
+
+                indent = Map.put(edges(0.0), side, 30.0)
+
+                style
+                |> Map.delete(:_list_indent)
+                |> Map.put(field, indent)
+                |> Map.put(:_cascade_ua, Map.put(ua, field, indent))
+
+              _ ->
+                style
+            end),
          style =
            (case style do
               %{color_scheme: :dark} ->

@@ -1,0 +1,21 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+@page { size: 320px 320px; margin: 0 }
+body { margin: 0; font: 16px/24px 'DejaVu Sans' }
+ol, ul, menu, dl { margin: 0 }
+ul, menu { list-style-type: decimal }
+.logical { padding-inline-start: 40px; padding-inline-end: 0 }
+.physical { direction: rtl; padding-right: 56px }
+.split::marker { white-space: pre; content: 'A\A BB' }
+.label::marker { white-space: pre; content: attr(data-label) }
+</style></head><body>
+<ol><li>Alpha</li></ol>
+<ol dir="rtl" start="12"><li>Beta<ul><li>Gamma</li></ul></li></ol>
+<div dir="rtl">
+<menu class="logical"><li>Delta</li></menu>
+<dl><dt>Term</dt><dd>Echo</dd></dl>
+</div>
+<ol class="physical"><li>Foxtrot</li></ol>
+<ol><li class="split">First<br>Next</li></ol>
+<ul><li class="label" data-label="C&#10;D">Last</li></ul>
+</body></html>

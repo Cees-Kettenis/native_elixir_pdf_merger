@@ -3627,11 +3627,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Style do
           %{display: :inline}
 
         "dd" ->
-          Map.put(
-            block_defaults(inherited_font_size, 400, 0.0),
-            :margin,
-            CssValueValidator.edges(0.0, 0.0, 0.0, 30.0)
-          )
+          Map.put(block_defaults(inherited_font_size, 400, 0.0), :_list_indent, :margin)
 
         tag when tag in ~w(pre listing xmp plaintext) ->
           block_defaults(inherited_font_size, 400, inherited_font_size)
@@ -5083,7 +5079,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Style do
       list_marker_type: marker_type,
       list_style_position: :outside,
       margin: CssValueValidator.edges(font_size, 0.0, font_size, 0.0),
-      padding: CssValueValidator.edges(0.0, 0.0, 0.0, 30.0)
+      _list_indent: :padding
     })
   end
 
