@@ -289,6 +289,28 @@ defmodule NativeElixirPdfUtilities.RenderTextTest do
     assert {:ok, ^preview} = Render.page(actual, 1)
   end
 
+  test "cached masks and vector outlines charge each placement" do
+    alias NativeElixirPdfUtilities.TestSupport.ResourceBudget
+
+    for mode <- [0, 1, 2] do
+      [once, twice, three] =
+        for count <- 1..3 do
+          content = String.duplicate("BT /F 16 Tf #{mode} Tr 10 20 Td (A) Tj ET ", count)
+          pdf = document(content, @standard, "")
+
+          assert {{:ok, _}, cost} =
+                   ResourceBudget.measure_operation(:max_raster_work, fn ->
+                     Render.page(pdf, 1, dpi: 72, format: :rgba)
+                   end)
+
+          cost
+        end
+
+      assert twice > once
+      assert three - twice == twice - once
+    end
+  end
+
   test "repeated glyphs on different pages paint both separately and on one sheet" do
     pdf = document("BT /F 20 Tf 5 16 Td (AAA) Tj ET", @standard, "", 2)
 

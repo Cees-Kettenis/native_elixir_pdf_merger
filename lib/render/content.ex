@@ -8,6 +8,7 @@ defmodule NativeElixirPdfUtilities.Render.Content do
     PdfValidator,
     RenderAnnotationValidator,
     RenderContentValidator,
+    RenderWorkValidator,
     TextValidator
   }
 
@@ -31,6 +32,7 @@ defmodule NativeElixirPdfUtilities.Render.Content do
       device: tile.device,
       viewport: {tile.x, tile.y, tile.width, tile.height},
       pixels: source.pixels,
+      target: source.target,
       layers: if(clip?, do: 1, else: 0),
       direct:
         source.direct and not clip? and
@@ -193,7 +195,12 @@ defmodule NativeElixirPdfUtilities.Render.Content do
         direct = context.direct and graphics.blend == "normal" and graphics.fill_opacity == 1
 
         graphics =
-          Map.merge(graphics, %{device: context.device, direct: direct, scale: context.scale})
+          Map.merge(graphics, %{
+            device: context.device,
+            direct: direct,
+            scale: context.scale,
+            target: context.target
+          })
 
         with {:ok, text, drawing} <- Text.execute(instruction, state.text, graphics, context) do
           state = %{state | text: text}
@@ -234,6 +241,9 @@ defmodule NativeElixirPdfUtilities.Render.Content do
         matrix: state.graphics.matrix,
         id: unique_id()
       })
+
+    matrix = PdfValidator.multiply_matrices(context.device, context.matrix)
+    RenderWorkValidator.paint(context.target, RenderWorkValidator.project({0, 0, 1, 1}, matrix))
 
     with {:ok, drawing} <- Image.paint(context, image) do
       {:ok, paint(state, [~s(<g opacity="#{state.graphics.fill_opacity}">), drawing, "</g>"])}

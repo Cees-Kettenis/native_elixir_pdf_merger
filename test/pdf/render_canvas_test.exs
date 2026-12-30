@@ -1,6 +1,20 @@
 defmodule NativeElixirPdfUtilities.RenderCanvasTest do
   use ExUnit.Case, async: true
-  alias NativeElixirPdfUtilities.Render.Canvas
+  alias NativeElixirPdfUtilities.Render.{Canvas, Graphics}
+  alias NativeElixirPdfUtilities.Validators.RenderWorkValidator
+
+  test "unrepresentable projected pens fail before native drawing" do
+    pen = %{Graphics.new() | width: 1.0e306, miter: 1000}
+
+    for clip? <- [false, true] do
+      assert {:error, {:invalid_pdf_input, %{stage: :geometry, message: message}}} =
+               RenderWorkValidator.with_tile(%{width: 20, height: 20}, clip?, fn target ->
+                 RenderWorkValidator.path(target, {0, 0, 1, 1}, pen.matrix, pen, 1)
+               end)
+
+      assert message =~ "numeric range"
+    end
+  end
 
   # Simulate the same Elixir wrapper loading different native library versions.
   def render_rgba(_svg, options), do: options[:native]

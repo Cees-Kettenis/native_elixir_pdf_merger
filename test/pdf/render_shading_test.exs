@@ -40,6 +40,16 @@ defmodule NativeElixirPdfUtilities.RenderShadingTest do
     assert b < 20
   end
 
+  test "each shading charges its transformed bounding box" do
+    alias NativeElixirPdfUtilities.TestSupport.ResourceBudget
+    shading = Map.put(@axial, "BBox", [0, 0, 5, 4])
+
+    assert {{:ok, _}, 560} =
+             ResourceBudget.measure_operation(:max_raster_work, fn ->
+               render(shading, "2 0 0 2 0 0 cm /G sh /G sh")
+             end)
+  end
+
   test "non-extended axial and radial shadings stop at the declared boundaries" do
     assert {:ok, image} = render(@axial)
     assert {gray, gray, gray, 255} = pixel(image, 5, 0)

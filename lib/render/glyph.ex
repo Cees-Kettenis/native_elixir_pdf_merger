@@ -2,7 +2,13 @@ defmodule NativeElixirPdfUtilities.Render.Glyph do
   @moduledoc false
 
   alias NativeElixirPdfUtilities.Render.{Png, Stroke}
-  alias NativeElixirPdfUtilities.Validators.{FontOutlineValidator, FontValidator, PdfValidator}
+
+  alias NativeElixirPdfUtilities.Validators.{
+    FontOutlineValidator,
+    FontValidator,
+    PdfValidator,
+    RenderWorkValidator
+  }
 
   # Use coverage masks for ordinary upright TrueType text. Keep large,
   # transformed, CFF and stroked lettering as vector paths.
@@ -35,19 +41,37 @@ defmodule NativeElixirPdfUtilities.Render.Glyph do
 
         case definition(id, path, profile) do
           {ref, first?, {image, left, top}} ->
-            mask = {:mask, image, floor(px) + left, floor(py) + top, ref, first?}
+            x = floor(px) + left
+            y = floor(py) + top
+            RenderWorkValidator.paint(graphics.target, {x, y, x + image.width, y + image.height})
+            mask = {:mask, image, x, y, ref, first?}
             if graphics[:direct], do: mask, else: svg(mask, device, graphics.fill_opacity)
 
           {ref, first?, :path} ->
+            vector_work(id, path, device, matrix, state.mode, graphics)
             vector(ref, first?, path, matrix, graphics, [])
         end
 
       _ when state.mode in [1, 2] ->
+        vector_work(id, path, device, matrix, state.mode, graphics)
         stroked(id, path, matrix, state.mode, graphics, scale)
 
       _ ->
+        vector_work(id, path, device, matrix, state.mode, graphics)
         {ref, first?, :path} = definition(id, path, :path)
         vector(ref, first?, path, matrix, graphics, [])
+    end
+  end
+
+  defp vector_work(id, path, device, matrix, mode, graphics) do
+    if graphics[:target] do
+      bounds =
+        FontValidator.memo({:outline_bounds, id}, fn ->
+          RenderWorkValidator.bounds(segments(id, path))
+        end)
+
+      bounds = RenderWorkValidator.project(bounds, matrix)
+      RenderWorkValidator.path(graphics.target, bounds, device, graphics, mode)
     end
   end
 

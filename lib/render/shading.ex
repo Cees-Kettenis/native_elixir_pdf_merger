@@ -3,12 +3,24 @@ defmodule NativeElixirPdfUtilities.Render.Shading do
 
   alias NativeElixirPdfUtilities.Diagnostics
   alias NativeElixirPdfUtilities.Render.Graphics
-  alias NativeElixirPdfUtilities.Validators.RenderShadingValidator
+
+  alias NativeElixirPdfUtilities.Validators.{
+    PdfValidator,
+    RenderShadingValidator,
+    RenderWorkValidator
+  }
 
   @doc false
   @spec paint(map(), map(), map()) :: {:ok, iodata()} | {:error, Diagnostics.detailed_error()}
   def paint(context, instruction, graphics) do
     with {:ok, shading} <- RenderShadingValidator.prepare(context, instruction, graphics.matrix) do
+      matrix = PdfValidator.multiply_matrices(context.device, graphics.matrix)
+
+      RenderWorkValidator.paint(
+        context.target,
+        RenderWorkValidator.project(shading.bounds, matrix)
+      )
+
       id = "shade#{context.id}"
       {x, y, right, top} = shading.bounds
       {start?, end?} = shading.extend

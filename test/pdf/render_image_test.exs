@@ -90,6 +90,16 @@ defmodule NativeElixirPdfUtilities.RenderImageTest do
     assert pixels(hidden) == <<0::64>>
   end
 
+  test "each image placement charges its projected area even at native resolution" do
+    alias NativeElixirPdfUtilities.TestSupport.ResourceBudget
+    pdf = document("/Im Do /Im Do /Im Do", [{5, 0, {:stream, @rgb, @red_blue}}])
+
+    assert {{:ok, _}, 8} =
+             ResourceBudget.measure_operation(:max_raster_work, fn ->
+               Render.page(pdf, 1, dpi: 72)
+             end)
+  end
+
   test "resampling charges the intermediate raster before allocating it" do
     context = %{
       document: %{objects: %{}},

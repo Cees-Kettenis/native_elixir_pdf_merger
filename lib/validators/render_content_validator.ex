@@ -55,7 +55,7 @@ defmodule NativeElixirPdfUtilities.Validators.RenderContentValidator do
              pixels * (12 + depth * 4),
              :max_operation_memory_bytes
            ) do
-      PdfValidator.charge_reader_budget(:max_raster_work, pixels)
+      if extra == 0, do: :ok, else: PdfValidator.charge_reader_budget(:max_raster_work, pixels)
     end
   end
 

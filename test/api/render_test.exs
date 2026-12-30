@@ -3,7 +3,8 @@ defmodule NativeElixirPdfUtilities.RenderTest do
 
   alias NativeElixirPdfUtilities.{HtmlToPdf, Render}
   alias NativeElixirPdfUtilities.Pdf.IncrementalWriter
-  alias NativeElixirPdfUtilities.TestSupport.Paths
+  alias NativeElixirPdfUtilities.TestSupport.{Paths, ResourceBudget}
+  alias NativeElixirPdfUtilities.Validators.ResourceBudgetValidator
 
   @red <<255, 0, 0, 255>>
   @blue <<0, 0, 255, 255>>
@@ -245,6 +246,51 @@ defmodule NativeElixirPdfUtilities.RenderTest do
     assert {:ok, <<137, "PNG", _::binary>>} = Render.thumbnail(protected, 1, password: "owner")
   end
 
+  test "each visible paint shares the canvas allowance across direct and SVG previews" do
+    # The page covers eight pixels at 72 DPI. A repeated mark adds another
+    # eight regardless of whether it changes the final pixel values.
+    for mark <- ["0 0 4 2 re f", "0 0 m 0 2 4 2 4 0 c f", "2 w 0 1 m 4 1 l S"],
+        format <- [:rgba, :png] do
+      pdf = document(String.duplicate(mark <> "\n", 8))
+      draw = fn -> Render.page(pdf, 1, dpi: 72, format: format) end
+      assert {{:ok, image}, 72} = ResourceBudget.measure_operation(:max_raster_work, draw)
+      assert {:ok, ^image} = with_raster_allowance(72, draw)
+      assert {:error, {:resource_limit_exceeded, diagnostic}} = with_raster_allowance(71, draw)
+      assert diagnostic.operation == :page and diagnostic.module == Render
+      assert diagnostic.stage == :limits and diagnostic.message =~ "max_raster_work"
+    end
+  end
+
+  test "transforms, partial coverage and nested paints use device pixels" do
+    form = %{"Subtype" => {:name, "Form"}, "BBox" => [0, 0, 4, 2]}
+    paints = String.duplicate("0 0 4 2 re f ", 3)
+
+    for {pdf, expected} <- [
+          {document("-0.2 0 0.1 1 re f"), 9},
+          {document("0 0 1 1 re f 10 10 2 2 re f"), 9},
+          {document("0 2 -3 0 2 0 cm 0 0 1 1 re f"), 12},
+          {document("0 0 4 2 re W n " <> paints), 40},
+          {document("/X Do", %{}, {form, paints}), 40},
+          {document("0 0 4 2 re B"), 24}
+        ] do
+      assert {{:ok, _}, ^expected} =
+               ResourceBudget.measure_operation(:max_raster_work, fn ->
+                 Render.page(pdf, 1, dpi: 72)
+               end)
+    end
+
+    assert {:error, {:resource_limit_exceeded, %{operation: :pages}}} =
+             with_raster_allowance(31, fn -> Render.pages(document(), dpi: 72) end)
+  end
+
+  defp with_raster_allowance(amount, draw) do
+    NativeElixirPdfUtilities.Operation.run(__MODULE__, :preview, fn ->
+      remaining = ResourceBudgetValidator.remaining(:max_raster_work)
+      :ok = ResourceBudgetValidator.reserve(:max_raster_work, remaining - amount, :limits)
+      draw.()
+    end)
+  end
+
   defp document(body \\ "1 0 0 rg -4 -4 12 12 re f", opts \\ %{}, extra \\ nil) do
     page = %{"Type" => {:name, "Page"}, "Parent" => ref(2), "MediaBox" => [0, 0, 4, 2]}
     resources = if extra, do: %{"XObject" => %{"X" => ref(7)}}, else: %{}
@@ -313,6 +359,17 @@ defmodule NativeElixirPdfUtilities.RenderLimitsTest do
              Render.page(large, 1, dpi: 72)
 
     assert message =~ "Tf"
+  end
+
+  test "blank tiles share one output canvas including the gutters" do
+    limits = Limits.effective()
+    on_exit(fn -> Limits.install(limits) end)
+    {:ok, pdf} = PdfWriter.render(List.duplicate(%{size: {20, 20}, boxes: []}, 8))
+    draw = fn -> Render.contact_sheet(pdf, columns: 8, width: 216, format: :rgba) end
+    Limits.install(%{limits | max_raster_work: 4320})
+    assert {:ok, %{width: 216, height: 20}} = draw.()
+    Limits.install(%{limits | max_raster_work: 4319})
+    assert {:error, {:resource_limit_exceeded, %{operation: :contact_sheet}}} = draw.()
   end
 
   test "preview work is admitted before rasterization" do

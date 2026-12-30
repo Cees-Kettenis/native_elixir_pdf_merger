@@ -7,7 +7,8 @@ defmodule NativeElixirPdfUtilities.Render.Graphics do
   alias NativeElixirPdfUtilities.Validators.{
     PdfGraphicsValidator,
     PdfValidator,
-    RenderGraphicsValidator
+    RenderGraphicsValidator,
+    RenderWorkValidator
   }
 
   @doc false
@@ -115,6 +116,13 @@ defmodule NativeElixirPdfUtilities.Render.Graphics do
       {pixel, count} = interval(origin - width / 2, width, scale, offset, :fill)
       {edge, span} = {(pixel - offset) / scale, count / scale}
       {left, top, w, h} = if x == u, do: {edge, y, span, v - y}, else: {x, edge, u - x, span}
+      box = {min(left, left + w), min(top, top + h), max(left, left + w), max(top, top + h)}
+
+      RenderWorkValidator.paint(
+        context.target,
+        RenderWorkValidator.project(box, [sx, b, c, sy, tx, ty])
+      )
+
       rectangle = "M#{left} #{top}h#{w}v#{h}h#{-w}Z"
       fill = %{state | fill: state.stroke, fill_opacity: state.stroke_opacity}
       paint(rectangle, "f", fill, context, true)
@@ -124,6 +132,8 @@ defmodule NativeElixirPdfUtilities.Render.Graphics do
   end
 
   defp stroke_path(segments, data, op, state, context, rectangles?) do
+    reserve_path(context, state, segments, if(op in ~w(S s), do: 1, else: 2))
+
     if Stroke.project?(state) do
       {fill, edges} = style(op, state, rectangles?)
       {:projected, Stroke.projected(segments, state, context.scale, fill, edges)}
@@ -144,6 +154,11 @@ defmodule NativeElixirPdfUtilities.Render.Graphics do
       when b == 0 and c == 0 and abs(sx) >= 1.0e-12 and abs(sy) >= 1.0e-12 and w != 0 and h != 0 ->
         {left, width} = interval(x, w, sx, tx, mode)
         {top, height} = interval(y, h, sy, ty, mode)
+
+        if mode == :fill do
+          RenderWorkValidator.paint(context.target, {left, top, left + width, top + height})
+        end
+
         {x, w} = {(left - tx) / sx, width / sx}
         {y, h} = {(top - ty) / sy, height / sy}
         data = "M#{x} #{y}h#{w}v#{h}h#{-w}Z"
@@ -159,7 +174,16 @@ defmodule NativeElixirPdfUtilities.Render.Graphics do
         end
 
       _ ->
+        if mode == :fill, do: reserve_path(context, graphics, path.segments, 0)
         data
+    end
+  end
+
+  defp reserve_path(context, graphics, segments, mode) do
+    if context[:target] do
+      matrix = PdfValidator.multiply_matrices(context.device, graphics.matrix)
+      bounds = RenderWorkValidator.bounds(segments)
+      RenderWorkValidator.path(context.target, bounds, matrix, graphics, mode)
     end
   end
 

@@ -9,6 +9,7 @@ defmodule NativeElixirPdfUtilities.Render.Canvas do
     HtmlValidator,
     PdfValidator,
     RenderValidator,
+    RenderWorkValidator,
     ResourceBudgetValidator,
     SvgValidator
   }
@@ -21,7 +22,8 @@ defmodule NativeElixirPdfUtilities.Render.Canvas do
     direct = Code.ensure_loaded?(engine) and function_exported?(engine, :render, 4)
     source = Map.merge(context, %{pixels: width * height, direct: direct})
 
-    with {:ok, tiles} <- draw_tiles(source, layout.tiles, options) do
+    with :ok <- PdfValidator.charge_reader_budget(:max_raster_work, source.pixels),
+         {:ok, tiles} <- draw_tiles(source, layout, options) do
       settings = [max_pixels: min(Limits.get(:max_raster_pixels), 1_073_741_824)]
 
       settings =
@@ -110,8 +112,8 @@ defmodule NativeElixirPdfUtilities.Render.Canvas do
     end
   end
 
-  defp draw_tiles(context, tiles, options) do
-    Enum.reduce_while(tiles, {:ok, []}, fn tile, {:ok, drawings} ->
+  defp draw_tiles(context, layout, options) do
+    Enum.reduce_while(layout.tiles, {:ok, []}, fn tile, {:ok, drawings} ->
       page = tile.page
 
       [left, top, right, bottom] = tile.region
@@ -127,7 +129,12 @@ defmodule NativeElixirPdfUtilities.Render.Canvas do
 
       tile = Map.put(tile, :device, device)
 
-      case Content.draw(context, tile, options.annotations, clip?) do
+      result =
+        RenderWorkValidator.with_tile(layout, clip?, fn target ->
+          Content.draw(Map.put(context, :target, target), tile, options.annotations, clip?)
+        end)
+
+      case result do
         {:ok, {:canvas, commands, fallback}} ->
           # A direct drawing is always a single unclipped tile in device pixels.
           {:halt, {:ok, {:canvas, commands, fn -> place(device, fallback.()) end}}}
