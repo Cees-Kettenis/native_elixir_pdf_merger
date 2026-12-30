@@ -38,8 +38,10 @@ defmodule NativeElixirPdfUtilities.Validators.RenderFontValidator do
 
   defp physical_font(font) do
     if font.cid_encoding do
-      with {:ok, [ref | _]} <- Reader.resolve(font.document, font.dictionary["DescendantFonts"]) do
-        Reader.dictionary(font.document, ref)
+      with {:ok, [ref | _]} <- Reader.resolve(font.document, font.dictionary["DescendantFonts"]),
+           {:ok, descendant} <- Reader.dictionary(font.document, ref),
+           {:ok, subtype} <- Reader.resolve(font.document, descendant["Subtype"]) do
+        {:ok, Map.put(descendant, "Subtype", subtype)}
       end
     else
       {:ok, font.dictionary}
@@ -81,13 +83,16 @@ defmodule NativeElixirPdfUtilities.Validators.RenderFontValidator do
         end
 
       {{:name, type}, _} when not composite? and type in ["Type1", "TrueType"] ->
-        case physical["BaseFont"] do
-          {:name, name}
-          when not is_map_key(descriptor, "FontFile") and not is_map_key(descriptor, "FontFile3") ->
-            substitute(name)
+        with {:ok, base} <- Reader.resolve(document, physical["BaseFont"]) do
+          case base do
+            {:name, name}
+            when not is_map_key(descriptor, "FontFile") and
+                   not is_map_key(descriptor, "FontFile3") ->
+              substitute(name)
 
-          _ ->
-            error(page, :unsupported_pdf_feature, "unsupported PDF font program")
+            _ ->
+              error(page, :unsupported_pdf_feature, "unsupported PDF font program")
+          end
         end
 
       _ ->
@@ -150,9 +155,11 @@ defmodule NativeElixirPdfUtilities.Validators.RenderFontValidator do
   end
 
   defp glyph_map(document, value) do
-    if value in [nil, {:name, "Identity"}],
-      do: {:ok, :identity},
-      else: Reader.decoded_stream(document, value)
+    with {:ok, resolved} <- Reader.resolve(document, value) do
+      if resolved in [nil, {:name, "Identity"}],
+        do: {:ok, :identity},
+        else: Reader.decoded_stream(document, value)
+    end
   end
 
   defp substitute(name) do

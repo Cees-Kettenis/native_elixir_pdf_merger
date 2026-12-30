@@ -445,7 +445,7 @@ defmodule NativeElixirPdfUtilities.Validators.TextResourceValidator do
              page,
              TextValidator.new_preparation_context()
            ),
-         {:ok, built_in?} <- built_in_encoding(document, dictionary) do
+         {:ok, built_in?} <- built_in_encoding(document, font.dictionary) do
       if built_in? do
         {:ok, Map.put(font, :simple_encoding, :built_in)}
       else
@@ -472,6 +472,8 @@ defmodule NativeElixirPdfUtilities.Validators.TextResourceValidator do
       read_unicode_cmap(document, font["ToUnicode"], page, font_name, preparation_context, %{})
 
     with {:ok, cmap, preparation_context} <- cmap,
+         {:ok, subtype} <- font_value(document, font["Subtype"]),
+         font = Map.put(font, "Subtype", subtype),
          {:ok, cid_encoding, preparation_context} <-
            type0_cid_encoding(document, font, page, font_name, preparation_context),
          {:ok, preparation_context} <- reserve_font_work(preparation_context, 1),
@@ -491,6 +493,13 @@ defmodule NativeElixirPdfUtilities.Validators.TextResourceValidator do
          widths: widths,
          default_width: default_width
        }, preparation_context}
+    end
+  end
+
+  defp font_value(document, value) do
+    case value do
+      {:ref, _} -> Reader.resolve(document, value)
+      _ -> {:ok, value}
     end
   end
 
@@ -1075,32 +1084,34 @@ defmodule NativeElixirPdfUtilities.Validators.TextResourceValidator do
   end
 
   defp font_encoding(document, font, preparation) do
-    case Map.get(font, "Encoding") do
-      nil ->
-        with {:ok, encoding} <- default_font_encoding(font) do
+    case font_value(document, font["Encoding"]) do
+      {:ok, nil} ->
+        with {:ok, encoding} <- default_font_encoding(document, font) do
           {:ok, encoding, %{}, preparation}
         end
 
-      {:name, name} ->
+      {:ok, {:name, name}} ->
         if TextEncoding.supported?(name) do
           {:ok, name, %{}, preparation}
         else
           error(:text_encoding, :unsupported_text_encoding, "simple font encoding is unsupported")
         end
 
-      encoding_ref ->
-        with {:ok, encoding} <- Reader.dictionary(document, encoding_ref) do
+      {:ok, value} ->
+        with {:ok, encoding} <- Reader.dictionary(document, value),
+             {:ok, base_encoding} <- font_value(document, encoding["BaseEncoding"]) do
           base =
-            case Map.get(encoding, "BaseEncoding") do
+            case base_encoding do
               {:name, name} -> {:ok, name}
-              nil -> default_font_encoding(font)
+              nil -> default_font_encoding(document, font)
               _ -> :error
             end
 
           with {:ok, base} <- base,
                true <- TextEncoding.supported?(base),
+               {:ok, values} <- font_value(document, encoding["Differences"]),
                {:ok, differences, preparation} <-
-                 differences(Map.get(encoding, "Differences"), preparation) do
+                 differences(document, values, preparation) do
             {:ok, base, differences, preparation}
           else
             false ->
@@ -1117,12 +1128,15 @@ defmodule NativeElixirPdfUtilities.Validators.TextResourceValidator do
               encoding_error
           end
         end
+
+      {:error, _} = error ->
+        error
     end
   end
 
-  defp default_font_encoding(font) do
-    case Map.get(font, "BaseFont") do
-      {:name, base_font} when is_binary(base_font) ->
+  defp default_font_encoding(document, font) do
+    case font_value(document, font["BaseFont"]) do
+      {:ok, {:name, base_font}} when is_binary(base_font) ->
         if String.valid?(base_font) do
           base_font = base_font |> String.split("+") |> List.last()
 
@@ -1161,7 +1175,10 @@ defmodule NativeElixirPdfUtilities.Validators.TextResourceValidator do
           error(:text_encoding, :invalid_pdf_input, "font BaseFont name is malformed")
         end
 
-      _ ->
+      {:error, _} = error ->
+        error
+
+      {:ok, _} ->
         error(
           :text_encoding,
           :unsupported_text_encoding,
@@ -1170,7 +1187,7 @@ defmodule NativeElixirPdfUtilities.Validators.TextResourceValidator do
     end
   end
 
-  defp differences(values, preparation) do
+  defp differences(document, values, preparation) do
     case values do
       nil ->
         {:ok, %{}, preparation}
@@ -1179,14 +1196,17 @@ defmodule NativeElixirPdfUtilities.Validators.TextResourceValidator do
         with {:ok, preparation} <- reserve_font_work(preparation, length(values)) do
           values
           |> Enum.reduce_while({:ok, %{}, nil}, fn value, {:ok, mappings, code} ->
-            case value do
-              value when is_integer(value) and value in 0..255 ->
+            case font_value(document, value) do
+              {:ok, value} when is_integer(value) and value in 0..255 ->
                 {:cont, {:ok, mappings, value}}
 
-              {:name, glyph} when is_integer(code) and code in 0..255 ->
+              {:ok, {:name, glyph}} when is_integer(code) and code in 0..255 ->
                 {:cont, {:ok, Map.put(mappings, code, glyph), code + 1}}
 
-              _ ->
+              {:error, _} = error ->
+                {:halt, error}
+
+              {:ok, _} ->
                 {:halt,
                  error(:text_encoding, :invalid_pdf_input, "font Differences array is malformed")}
             end

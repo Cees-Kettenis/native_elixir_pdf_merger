@@ -1,8 +1,43 @@
 defmodule NativeElixirPdfUtilities.IndirectTextXobjectsTest do
   use ExUnit.Case, async: true
 
-  alias NativeElixirPdfUtilities.{HtmlToPdf, Stamp, Text}
+  alias NativeElixirPdfUtilities.{Compare, HtmlToPdf, Render, Stamp, Text}
   alias NativeElixirPdfUtilities.Pdf.{IncrementalWriter, Reader}
+
+  test "indirect Type0 and descendant names preserve glyph advances, comparisons and previews" do
+    assert {:ok, pdf} = HtmlToPdf.render("<p>ABC</p>", system_font_discovery: false)
+    assert {:ok, context} = Reader.read_validated(pdf)
+    assert {:ok, %{pages: [%{spans: spans}]} = expected} = Text.extract_spans(pdf)
+    assert_in_delta List.last(spans).end_x, 24.609375, 0.001
+    options = [width: 180, format: :rgba]
+    assert {:ok, %{data: pixels}} = Render.page(pdf, 1, options)
+    next = context.document.trailer["Size"]
+
+    for {subtype, key} <- [
+          {"Type0", "Subtype"},
+          {"Type0", "Encoding"},
+          {"CIDFontType2", "Subtype"}
+        ] do
+      {{id, generation}, %{value: font}} =
+        Enum.find(context.document.objects, fn {_ref, object} ->
+          is_map(object.value) and object.value["Subtype"] == {:name, subtype}
+        end)
+
+      assert {:ok, indirect} =
+               IncrementalWriter.write(context, [
+                 {id, generation, {:value, Map.put(font, key, {:ref, {next, 0}})}},
+                 {next, 0, {:value, Map.fetch!(font, key)}}
+               ])
+
+      assert {:ok, "ABC"} = Text.extract(indirect)
+      assert {:ok, ^expected} = Text.extract_spans(indirect)
+
+      assert {:ok, %{complete?: true, changed?: false, warnings: [], changes: []}} =
+               Compare.compare(pdf, indirect, position_tolerance: 0)
+
+      assert {:ok, %{data: ^pixels}} = Render.page(indirect, 1, options)
+    end
+  end
 
   test "stamped text retains string and positioned extraction through indirect Form subtypes" do
     assert {:ok, base} = HtmlToPdf.render("<p>Original</p>", system_font_discovery: false)

@@ -80,6 +80,166 @@ defmodule NativeElixirPdfUtilities.TextGlobalStateTest do
   alias NativeElixirPdfUtilities.Validators.TextResourceValidator
   alias NativeElixirPdfUtilities.Validators.TextValidator
 
+  test "text requests admit only optional binary passwords within the input limit" do
+    original = Limits.effective()
+    on_exit(fn -> Limits.install(original) end)
+    pdf = page_pdf("BT /F1 12 Tf (A) Tj ET")
+    protected = File.read!(Paths.fixture("pdf_protection/aes128-r4.pdf"))
+    limit = max(byte_size(pdf), byte_size(protected))
+    Limits.install(%{original | max_input_bytes: limit})
+    exact = :binary.copy("x", limit)
+
+    for {operation, extract} <- [extract: &Text.extract/2, extract_spans: &Text.extract_spans/2] do
+      assert {:ok, request} = TextValidator.validate_request(pdf, [], operation)
+      refute Map.has_key?(request, :password)
+      assert {:ok, expected} = extract.(pdf, [])
+
+      for password <- [nil, "reader", exact] do
+        assert {:ok, %{password: ^password}} =
+                 TextValidator.validate_request(pdf, [password: password], operation)
+
+        assert {:ok, ^expected} = extract.(pdf, password: password)
+      end
+
+      for password <- [123, exact <> "x"] do
+        assert {:error, {:invalid_options, diagnostic}} =
+                 TextValidator.validate_request(pdf, [password: password], operation)
+
+        assert diagnostic.stage == :options
+        assert diagnostic.operation == operation
+        assert diagnostic.module == TextValidator
+        assert diagnostic.message =~ "password"
+
+        assert {:error,
+                {:invalid_options, %{stage: :options, operation: ^operation, module: Text}}} =
+                 extract.(pdf, password: password)
+      end
+
+      assert {:error, {:encrypted_pdf, %{stage: :encryption}}} =
+               extract.(protected, password: "wrong")
+
+      assert {:ok, _} = extract.(protected, password: "reader")
+    end
+  end
+
+  test "simple font names and encoding dictionaries work through indirect references" do
+    alias NativeElixirPdfUtilities.{Compare, Render}
+    content = "BT /F1 12 Tf 10 750 Td (ABC) Tj ET"
+    options = [dpi: 72, region: [0, 20, 70, 60], format: :rgba]
+
+    for {direct, indirect, objects, text} <- [
+          {"", "", [], "ABC"},
+          {"/Encoding /WinAnsiEncoding", "/Encoding 11 0 R", [{11, "/WinAnsiEncoding"}], "ABC"},
+          {"/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /D] >>",
+           "/Encoding 11 0 R",
+           [
+             {11, "<< /BaseEncoding 12 0 R /Differences 13 0 R >>"},
+             {12, "/WinAnsiEncoding"},
+             {13, "[65 14 0 R]"},
+             {14, "/D"}
+           ], "DBC"}
+        ] do
+      pdf =
+        page_pdf(content,
+          font: "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica #{direct} >>"
+        )
+
+      font = "<< /Type /Font /Subtype 9 0 R /BaseFont 10 0 R #{indirect} >>"
+      refs = [{9, "/Type1"}, {10, "/Helvetica"} | objects]
+      revised = page_pdf(content, font: font, extra_objects: refs)
+      assert {:ok, ^text} = Text.extract(revised)
+      assert {:ok, expected} = Text.extract_spans(pdf)
+      assert {:ok, ^expected} = Text.extract_spans(revised)
+
+      assert {:ok, %{complete?: true, changed?: false, warnings: [], changes: []}} =
+               Compare.compare(pdf, revised, position_tolerance: 0)
+
+      assert {:ok, %{data: pixels}} = Render.page(pdf, 1, options)
+      assert {:ok, %{data: ^pixels}} = Render.page(revised, 1, options)
+
+      resized =
+        page_pdf(String.replace(content, "12 Tf", "18 Tf"), font: font, extra_objects: refs)
+
+      assert {:ok, %{complete?: true, changed?: true, changes: [%{action: :resized}]}} =
+               Compare.compare(pdf, resized)
+    end
+  end
+
+  test "font name resolution rejects broken references and leaves unused encodings alone" do
+    alias NativeElixirPdfUtilities.{Compare, Render}
+    content = "BT /F1 12 Tf (A) Tj ET"
+    valid = page_pdf(content)
+
+    for entries <- [
+          "/Subtype 9 0 R /BaseFont /Helvetica",
+          "/Subtype /Type1 /BaseFont 9 0 R",
+          "/Subtype /Type1 /Encoding 9 0 R",
+          "/Subtype /Type1 /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 9 0 R] >>"
+        ],
+        objects <- [[], [{9, "9 0 R"}]] do
+      font = "<< /Type /Font #{entries} >>"
+      pdf = page_pdf(content, font: font, extra_objects: objects)
+
+      for result <- [
+            Text.extract(pdf),
+            Text.extract_spans(pdf),
+            Compare.compare(valid, pdf),
+            Render.page(pdf, 1)
+          ] do
+        assert {:error, {:invalid_pdf_input, %{stage: :resolution, message: message}}} = result
+        assert message =~ "9 0"
+      end
+    end
+
+    font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding 9 0 R >>"
+
+    assert {:ok, %{pages: [%{spans: []}]}} =
+             Text.extract_spans(page_pdf("BT /F1 12 Tf ET", font: font))
+
+    cmap = "1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <0042> endbfchar"
+    mapped = "<< /Type /Font /Subtype /Type1 /Encoding 9 0 R /ToUnicode 7 0 R >>"
+    assert {:ok, "B"} = Text.extract(page_pdf(content, font: mapped, cmap: cmap))
+    unsupported = page_pdf(content, font: font, extra_objects: [{9, "/Unknown"}])
+
+    for result <- [
+          Text.extract(unsupported),
+          Compare.compare(valid, unsupported),
+          Render.page(unsupported, 1)
+        ] do
+      assert {:error, {:unsupported_text_encoding, %{stage: :text_encoding}}} = result
+    end
+  end
+
+  test "indirect encoding lookup shares the work budget and runs once across shown strings" do
+    original = Limits.effective()
+    on_exit(fn -> Limits.install(original) end)
+    font = "<< /Type /Font /Subtype /Type1 /Encoding 9 0 R >>"
+    refs = [{9, "10 0 R"}, {10, "/WinAnsiEncoding"}]
+    source = page_pdf("", font: font, extra_objects: refs)
+    assert {:ok, context} = Reader.read_validated(source)
+    resources = %{"Font" => %{"F1" => {:ref, {5, 0}}}}
+
+    prepare = fn count ->
+      content = "BT /F1 12 Tf " <> String.duplicate("(A) Tj ", count) <> "ET"
+      assert {:ok, instructions} = TextValidator.instructions(content, 1)
+
+      ResourceBudget.measure(:max_work, fn ->
+        TextResourceValidator.prepare_contents(context.document, resources, [instructions], 1)
+      end)
+    end
+
+    assert {{:ok, _}, cost} = prepare.(1)
+    assert {{:ok, _}, ^cost} = prepare.(100)
+    Limits.install(%{original | max_work: cost - 1})
+
+    assert {{:error, {:resource_limit_exceeded, %{stage: :limits, message: message}}}, _} =
+             prepare.(1)
+
+    assert message =~ "max_work"
+    Limits.install(%{original | max_work: cost})
+    assert {{:ok, _}, ^cost} = prepare.(100)
+  end
+
   test "invalid physical page frames reject nonpositive MediaBox geometry" do
     source = page_pdf("BT /F1 12 Tf (A) Tj ET")
     malformed = String.replace(source, "[0 0 612 792]", "[0 0 000 792]")

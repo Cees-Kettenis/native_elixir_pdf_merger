@@ -368,6 +368,11 @@ defmodule NativeElixirPdfUtilities.RenderTextTest do
     assert {:ok, image} = Render.page(simple_doc, 1)
     assert {:ok, ^image} = Render.page(cid_doc, 1)
 
+    identity = Map.put(descendant, "CIDToGIDMap", {:ref, {8, 0}})
+    indirect = document("BT /F 24 Tf 10 10 Td <0002> Tj ET", composite(identity), data)
+    indirect = append_name(indirect, "Identity")
+    assert {:ok, ^image} = Render.page(indirect, 1)
+
     malformed = File.read!(FontCorpus.path("selected-variable-cff2.otf"))
 
     assert {:error, {:invalid_font, %{message: message}}} =
@@ -375,6 +380,12 @@ defmodule NativeElixirPdfUtilities.RenderTextTest do
 
     assert message =~ "CFF"
     mapped = Map.put(descendant, "CIDToGIDMap", {:ref, {7, 0}})
+
+    assert {:ok, ^image} =
+             Render.page(
+               document("BT /F 24 Tf 10 10 Td <0001> Tj ET", composite(mapped), data),
+               1
+             )
 
     assert {:error, {:invalid_font, %{message: message}}} =
              Render.page(document("BT /F 24 Tf <FFFF> Tj ET", composite(mapped), data), 1)
@@ -399,6 +410,11 @@ defmodule NativeElixirPdfUtilities.RenderTextTest do
     cid = document("BT /F 20 Tf 8 12 Td <00020002> Tj ET", composite(descendant), source)
     assert {:ok, png} = Render.page(cid, 1)
     assert {:ok, ^png} = Render.page(simple, 1)
+
+    indirect =
+      document("BT /F 20 Tf 8 12 Td <0707> Tj ET", %{font | "Subtype" => {:ref, {8, 0}}}, data)
+
+    assert {:ok, ^png} = Render.page(append_name(indirect, "TrueType"), 1)
 
     assert {:error, {:unsupported_text_encoding, _}} =
              NativeElixirPdfUtilities.Text.extract(simple)
@@ -446,6 +462,12 @@ defmodule NativeElixirPdfUtilities.RenderTextTest do
       pdf = document("BT /F 20 Tf <07> Tj ET", font, data)
       assert {:error, {^reason, %{source: "page 1"}}} = Render.page(pdf, 1)
     end
+  end
+
+  defp append_name(pdf, name) do
+    assert {:ok, context} = Reader.read_validated(pdf)
+    assert {:ok, revised} = IncrementalWriter.write(context, [{8, 0, {:value, {:name, name}}}])
+    revised
   end
 
   defp symbolic_font do

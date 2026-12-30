@@ -16,6 +16,7 @@ defmodule NativeElixirPdfUtilities.Validators.TextValidator do
   alias NativeElixirPdfUtilities.Validators.PdfPageGeometryValidator
   alias NativeElixirPdfUtilities.Validators.CollectionValidator
   alias NativeElixirPdfUtilities.Validators.PdfValidator
+  alias NativeElixirPdfUtilities.Validators.ProtectionValidator
   alias NativeElixirPdfUtilities.Validators.TextResourceValidator
 
   @validated_operators ~w(q Q cm gs BT ET Tf Tm Td TD T* TL Tc Tw Tz Tr Ts Tj TJ ' " Do BMC BDC EMC)
@@ -103,7 +104,8 @@ defmodule NativeElixirPdfUtilities.Validators.TextValidator do
             else: %{order: :source, actual_text: false}
 
         with {:ok, supplied} <-
-               CollectionValidator.options(opts, [:password | Map.keys(defaults)]) do
+               CollectionValidator.options(opts, [:password | Map.keys(defaults)]),
+             :ok <- ProtectionValidator.validate_password(supplied[:password]) do
           options = Map.merge(defaults, Map.delete(supplied, :password))
 
           cond do
@@ -126,6 +128,11 @@ defmodule NativeElixirPdfUtilities.Validators.TextValidator do
               {:ok, Map.merge(%{pdf: pdf, options: options}, Map.take(supplied, [:password]))}
           end
         else
+          {:error, {reason, diagnostic}} ->
+            {:error,
+             {reason,
+              Diagnostics.with_context(diagnostic, operation: operation, module: __MODULE__)}}
+
           {:unknown, keys} ->
             error(
               :options,
