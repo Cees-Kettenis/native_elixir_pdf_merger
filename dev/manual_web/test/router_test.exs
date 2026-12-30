@@ -8,6 +8,7 @@ defmodule ManualWeb.RouterTest do
   alias NativeElixirPdfUtilities.HtmlToPdf
   alias NativeElixirPdfUtilities.Info
   alias NativeElixirPdfUtilities.Outlines
+  alias NativeElixirPdfUtilities.Pdf.IncrementalWriter
   alias NativeElixirPdfUtilities.Render
   alias NativeElixirPdfUtilities.Text
 
@@ -730,22 +731,58 @@ defmodule ManualWeb.RouterTest do
     assert text_response.status == 200
     assert text_response.resp_body =~ "Manual extraction"
 
-    spans_response =
-      post("/text", %{
-        "pdf" => upload(pdf, "spans.pdf"),
-        "mode" => "spans_visual"
-      })
+    for mode <- ["spans_source", "spans_visual"] do
+      spans_response =
+        post("/text", %{
+          "pdf" => upload(pdf, "spans.pdf"),
+          "mode" => mode
+        })
 
-    assert spans_response.status == 200
-    assert spans_response.resp_body =~ "Positioned text spans"
-    assert spans_response.resp_body =~ "&quot;page_count&quot;"
+      assert spans_response.status == 200
+      assert spans_response.resp_body =~ "Positioned text spans"
+      assert spans_response.resp_body =~ "&quot;page_count&quot;"
 
-    texts =
-      Regex.scan(~r/&quot;text&quot;:\s*&quot;([^&]*)&quot;/, spans_response.resp_body,
-        capture: :all_but_first
-      )
+      texts =
+        Regex.scan(~r/&quot;text&quot;:\s*&quot;([^&]*)&quot;/, spans_response.resp_body,
+          capture: :all_but_first
+        )
 
-    assert texts |> List.flatten() |> Enum.join() == "Manual extraction"
+      assert texts |> List.flatten() |> Enum.join() == "Manual extraction"
+    end
+  end
+
+  test "positioned spans preserve binary font names and escape extracted text" do
+    font = %{
+      "Type" => {:name, "Font"},
+      "Subtype" => {:name, "Type1"},
+      "BaseFont" => {:name, "Helvetica"}
+    }
+
+    page = %{
+      "Type" => {:name, "Page"},
+      "Parent" => {:ref, {2, 0}},
+      "MediaBox" => [0, 0, 120, 80],
+      "Resources" => %{"Font" => %{<<255>> => font}},
+      "Contents" => {:ref, {4, 0}}
+    }
+
+    assert {:ok, pdf} =
+             IncrementalWriter.write_document("%PDF-1.7\n", %{"Root" => {:ref, {1, 0}}}, [
+               {1, 0, {:value, %{"Type" => {:name, "Catalog"}, "Pages" => {:ref, {2, 0}}}}},
+               {2, 0,
+                {:value, %{"Type" => {:name, "Pages"}, "Count" => 1, "Kids" => [{:ref, {3, 0}}]}}},
+               {3, 0, {:value, page}},
+               {4, 0, {:stream, %{}, "BT /#FF 12 Tf 10 30 Td (<Good>) Tj ET"}}
+             ])
+
+    for mode <- ["spans_source", "spans_visual"] do
+      response = post("/text", %{"pdf" => upload(pdf, "spans.pdf"), "mode" => mode})
+      assert response.status == 200
+      assert response.resp_body =~ "JSON unavailable"
+      assert response.resp_body =~ "&lt;&lt;255&gt;&gt;"
+      assert response.resp_body =~ "&lt;Good&gt;"
+      refute response.resp_body =~ "<Good>"
+    end
   end
 
   test "inspects and updates PDF information" do

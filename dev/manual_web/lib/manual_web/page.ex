@@ -21,20 +21,19 @@ defmodule ManualWeb.Page do
     result(title, ["<pre>", escape(text), "</pre>"])
   end
 
-  @doc "Returns a result page containing pretty-printed JSON."
+  @doc "Displays JSON, falling back to an escaped Elixir term for binary PDF data."
   @spec json_result(String.t(), term()) :: binary()
   def json_result(title, value) do
-    json = Jason.encode_to_iodata!(value, pretty: true)
-    result(title, ["<pre>", escape(json), "</pre>"])
+    case Jason.encode(value, pretty: true) do
+      {:ok, json} -> text_result(title, json)
+      {:error, _} -> term_result(title <> " · Elixir data (JSON unavailable)", value)
+    end
   end
 
   @doc "Preserves comparison data as an Elixir term when PDF names contain non-UTF-8 bytes."
   @spec comparison_result(map()) :: binary()
   def comparison_result(report) do
-    case Jason.encode(report, pretty: true) do
-      {:ok, json} -> text_result("PDF comparison", json)
-      {:error, _} -> term_result("PDF comparison · Elixir data (JSON unavailable)", report)
-    end
+    json_result("PDF comparison", report)
   end
 
   @doc "Returns outlines as JSON accepted by the exact outline forms."
