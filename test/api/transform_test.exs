@@ -314,11 +314,13 @@ defmodule NativeElixirPdfUtilities.TransformGlobalStateTest do
              SplitValidator.prepare_each_page(context)
 
     assert diagnostic.message =~ "split output count"
+    assert diagnostic.message =~ "max_entries"
 
     assert {:error, {:resource_limit_exceeded, diagnostic}} =
              SplitValidator.prepare_ranges(context, [1..1, 2..2, oversized_range])
 
     assert diagnostic.message =~ "split output count"
+    assert diagnostic.message =~ "max_entries"
 
     assert {:error, {:resource_limit_exceeded, range_count_limit}} =
              Split.by_ranges(source, [1..1, 2..2, oversized_range])
@@ -336,6 +338,7 @@ defmodule NativeElixirPdfUtilities.TransformGlobalStateTest do
              SplitValidator.prepare_after_page(context, 1)
 
     assert diagnostic.message =~ "split output count"
+    assert diagnostic.message =~ "max_entries"
   end
 
   test "handles empty documents and validates internal preparation contexts" do
@@ -1554,6 +1557,8 @@ defmodule NativeElixirPdfUtilities.TransformGlobalStateTest do
     assert {:error, {:resource_limit_exceeded, diagnostic}} = Split.after_page(source, 1)
     assert diagnostic.operation == :split_after_page and diagnostic.module == Split
     assert diagnostic.message =~ "aggregate split output bytes"
+    assert diagnostic.stage == :limits and diagnostic.reason == :resource_limit_exceeded
+    assert diagnostic.message =~ "max_output_bytes"
     Limits.install(original)
     assert {:ok, context} = Reader.read_validated(source)
 
@@ -1569,6 +1574,7 @@ defmodule NativeElixirPdfUtilities.TransformGlobalStateTest do
              SplitValidator.prepare_ranges(context, [1..3, 1..3])
 
     assert diagnostic.message =~ "split object writes"
+    assert diagnostic.message =~ "max_entries"
     Limits.install(%{original | max_entries: 1})
     assert {:error, {:resource_limit_exceeded, diagnostic}} = Split.by_ranges(source, [1..1])
     assert diagnostic.message =~ "max_entries"

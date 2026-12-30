@@ -285,6 +285,18 @@ defmodule NativeElixirPdfUtilities.Validators.PdfValidator do
   end
 
   @doc false
+  @spec with_reader_source(String.t(), (-> result)) :: result when result: term()
+  @spec with_reader_source(String.t(), (-> result), :fallback | :replace) :: result
+        when result: term()
+  def with_reader_source(source, fun, mode \\ :fallback) do
+    Diagnostics.with_source(fun.(), source, mode)
+  catch
+    {:pdf_reader_budget, error} ->
+      # Preserve a more precise location and keep aborting the shared operation.
+      abort_reader_budget(Diagnostics.with_source(error, source))
+  end
+
+  @doc false
   @spec charge_reader_budget(Limits.key(), non_neg_integer()) :: :ok
   def charge_reader_budget(key, amount) do
     case Process.get(@reader_budget_key) do
@@ -470,24 +482,42 @@ defmodule NativeElixirPdfUtilities.Validators.PdfValidator do
 
   @doc "Prepares a decoder's output allowance from byte, ratio and remaining operation limits."
   @spec reader_decode_limit(non_neg_integer()) :: non_neg_integer()
-  def reader_decode_limit(encoded_size) do
-    min(
-      min(Limits.get(:max_decoded_bytes), remaining_reader_decoded_bytes()),
-      decompression_allowance(encoded_size)
-    )
+  def reader_decode_limit(encoded_size), do: elem(reader_decode_budget(encoded_size), 0)
+
+  @doc false
+  @spec reader_decode_budget(non_neg_integer()) :: {non_neg_integer(), String.t()}
+  def reader_decode_budget(encoded_size) do
+    bytes = remaining_reader_decoded_bytes()
+    ratio = decompression_allowance(encoded_size)
+
+    cond do
+      bytes < ratio -> {bytes, "max_decoded_bytes"}
+      bytes > ratio -> {ratio, "max_decompression_ratio"}
+      true -> {bytes, "max_decoded_bytes and max_decompression_ratio"}
+    end
   end
 
   @doc "Checks an incremental decoder's output before retaining or expanding the next chunk."
-  @spec validate_decoding_progress(non_neg_integer(), non_neg_integer(), ref()) ::
+  @spec validate_decoding_progress(
+          non_neg_integer(),
+          non_neg_integer() | {non_neg_integer(), String.t()},
+          ref()
+        ) ::
           :ok | {:error, Diagnostics.detailed_error()}
   def validate_decoding_progress(decoded_size, allowance, ref) do
-    if decoded_size <= allowance do
+    {limit, setting} =
+      case allowance do
+        {_, _} -> allowance
+        bytes -> {bytes, "byte allowance"}
+      end
+
+    if decoded_size <= limit do
       :ok
     else
       error(
         :limits,
         :resource_limit_exceeded,
-        "decoded stream exceeds its safety limit",
+        "decoded stream exceeds its safety limit (#{setting}, #{limit} B available)",
         [operation: :read, module: Reader],
         object: ref
       )
@@ -1823,7 +1853,7 @@ defmodule NativeElixirPdfUtilities.Validators.PdfValidator do
           )
 
         traversal.page_count >= Limits.get(:max_pages) ->
-          error(:limits, :resource_limit_exceeded, "PDF page count exceeds the limit", opts)
+          error(:limits, :resource_limit_exceeded, "PDF page count exceeds max_pages", opts)
 
         true ->
           with {:ok, traversal} <-

@@ -1405,7 +1405,7 @@ defmodule NativeElixirPdfUtilities.Pdf.Reader do
   end
 
   defp inflate(data, ref) do
-    limit = PdfValidator.reader_decode_limit(byte_size(data))
+    limit = PdfValidator.reader_decode_budget(byte_size(data))
 
     case FlateValidator.inflate(data, 15, fn _status, size, bytes ->
            with :ok <- PdfValidator.validate_decoding_progress(size, limit, ref),
@@ -1551,7 +1551,7 @@ defmodule NativeElixirPdfUtilities.Pdf.Reader do
   end
 
   defp run_length(data, ref) do
-    limit = PdfValidator.reader_decode_limit(byte_size(data))
+    limit = PdfValidator.reader_decode_budget(byte_size(data))
 
     decode_run_length(data, 0, limit, [], ref)
   end
@@ -1606,7 +1606,7 @@ defmodule NativeElixirPdfUtilities.Pdf.Reader do
   defp decode_lzw(data, early_change, ref) do
     dictionary = @lzw_initial_dictionary
 
-    limit = PdfValidator.reader_decode_limit(byte_size(data))
+    limit = PdfValidator.reader_decode_budget(byte_size(data))
 
     decode_lzw_bits(data, 0, 9, dictionary, 258, nil, early_change, 0, limit, [], ref)
   end

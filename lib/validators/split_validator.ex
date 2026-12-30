@@ -50,7 +50,7 @@ defmodule NativeElixirPdfUtilities.Validators.SplitValidator do
   def validate_aggregate_output_bytes(bytes) do
     case bytes <= Limits.get(:max_output_bytes) do
       true -> :ok
-      false -> limit_error("aggregate split output bytes exceed the limit")
+      false -> limit_error("aggregate split output bytes exceed max_output_bytes")
     end
   end
 
@@ -74,7 +74,7 @@ defmodule NativeElixirPdfUtilities.Validators.SplitValidator do
            Limits.get(:max_entries)
          ) do
       {:ok, count} when count > 0 -> :ok
-      :limit_exceeded -> limit_error("split output count exceeds the limit")
+      :limit_exceeded -> limit_error("split output count exceeds max_entries")
       _ -> error(:page_range, :invalid_page_range, "split ranges must be a non-empty list")
     end
   end
@@ -106,7 +106,7 @@ defmodule NativeElixirPdfUtilities.Validators.SplitValidator do
   defp validate_output_count(output_count) do
     case output_count <= Limits.get(:max_entries) do
       true -> :ok
-      false -> limit_error("split output count exceeds the limit")
+      false -> limit_error("split output count exceeds max_entries")
     end
   end
 
@@ -160,7 +160,7 @@ defmodule NativeElixirPdfUtilities.Validators.SplitValidator do
 
       case object_writes <= Limits.get(:max_entries) do
         true -> {:ok, output, object_writes}
-        false -> limit_error("split object writes exceed the limit")
+        false -> limit_error("split object writes exceed max_entries")
       end
     end
   end

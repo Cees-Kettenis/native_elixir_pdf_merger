@@ -47,8 +47,13 @@ defmodule NativeElixirPdfUtilities.Render do
   @spec page_file(Path.t(), pos_integer(), [option()]) :: result(image())
   def page_file(path, number, opts \\ []) do
     case run(:page_file, path, number, opts) do
-      {:error, {:resource_limit_exceeded, %{stage: :limits, source: "page " <> _}}} = error ->
-        Diagnostics.with_source(error, path, :replace)
+      {:error, {:resource_limit_exceeded, %{source: "page " <> _} = diagnostic}} ->
+        message =
+          if String.contains?(diagnostic.message, diagnostic.source),
+            do: diagnostic.message,
+            else: "#{diagnostic.message}; #{diagnostic.source}"
+
+        {:error, {:resource_limit_exceeded, %{diagnostic | source: path, message: message}}}
 
       result ->
         Diagnostics.with_source(result, path)
@@ -96,7 +101,12 @@ defmodule NativeElixirPdfUtilities.Render do
 
   defp render(context, layouts, options, operation) do
     Enum.reduce_while(layouts, {:ok, []}, fn layout, {:ok, images} ->
-      case Canvas.render(context, layout, options) do
+      source =
+        if options.columns, do: "contact sheet", else: "page #{hd(layout.tiles).page.page_number}"
+
+      case PdfValidator.with_reader_source(source, fn ->
+             Canvas.render(context, layout, options)
+           end) do
         {:ok, image} -> {:cont, {:ok, [image | images]}}
         error -> {:halt, error}
       end

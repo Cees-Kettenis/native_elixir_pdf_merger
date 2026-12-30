@@ -1,7 +1,7 @@
 defmodule NativeElixirPdfUtilities.Render.Canvas do
   @moduledoc false
 
-  alias NativeElixirPdfUtilities.{Diagnostics, Limits, Render}
+  alias NativeElixirPdfUtilities.{Limits, Render}
   alias NativeElixirPdfUtilities.HtmlToPdf.PngDecoder
   alias NativeElixirPdfUtilities.Render.Content
 
@@ -130,8 +130,10 @@ defmodule NativeElixirPdfUtilities.Render.Canvas do
       tile = Map.put(tile, :device, device)
 
       result =
-        RenderWorkValidator.with_tile(layout, clip?, fn target ->
-          Content.draw(Map.put(context, :target, target), tile, options.annotations, clip?)
+        PdfValidator.with_reader_source("page #{page.page_number}", fn ->
+          RenderWorkValidator.with_tile(layout, clip?, fn target ->
+            Content.draw(Map.put(context, :target, target), tile, options.annotations, clip?)
+          end)
         end)
 
       case result do
@@ -158,10 +160,8 @@ defmodule NativeElixirPdfUtilities.Render.Canvas do
 
           {:cont, {:ok, [body | drawings]}}
 
-        {:error, {reason, diagnostic}} ->
-          {:halt,
-           {:error,
-            {reason, Diagnostics.with_context(diagnostic, source: "page #{page.page_number}")}}}
+        {:error, _} = error ->
+          {:halt, error}
       end
     end)
   end

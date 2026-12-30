@@ -128,6 +128,14 @@ defmodule NativeElixirPdfUtilities.Compare do
     file? = operation == :compare_files
     source = if file? and is_binary(input), do: input, else: to_string(side)
 
+    PdfValidator.with_reader_source(
+      source,
+      fn -> read_input(input, file?, password, source) end,
+      :replace
+    )
+  end
+
+  defp read_input(input, file?, password, source) do
     with {:ok, pdf} <- if(file?, do: FileReader.read_input(input), else: {:ok, input}),
          {:ok, context} <- Reader.read_context(pdf, password),
          :ok <- ProtectionValidator.require_permission(context, :extract),
@@ -137,8 +145,6 @@ defmodule NativeElixirPdfUtilities.Compare do
          comparison_source: source,
          comparison_sizes: Map.new(pages, &{&1.number, &1})
        })}
-    else
-      error -> Diagnostics.with_source(error, source, :replace)
     end
   end
 
@@ -151,8 +157,8 @@ defmodule NativeElixirPdfUtilities.Compare do
 
       {:ok, report(options.mode, pairs, [], [])}
     else
-      left = Map.put(left, :comparison_layers, ComparisonLayerValidator.prepare(left))
-      right = Map.put(right, :comparison_layers, ComparisonLayerValidator.prepare(right))
+      left = with_layers(left)
+      right = with_layers(right)
 
       with {:ok, originals} <- extract(left, :original, options),
            {:ok, revisions} <- extract(right, :revised, options),
@@ -169,7 +175,19 @@ defmodule NativeElixirPdfUtilities.Compare do
     end
   end
 
+  defp with_layers(context) do
+    PdfValidator.with_reader_source(context.comparison_source, fn ->
+      Map.put(context, :comparison_layers, ComparisonLayerValidator.prepare(context))
+    end)
+  end
+
   defp extract(context, side, options) do
+    PdfValidator.with_reader_source(context.comparison_source, fn ->
+      extract_pages(context, side, options)
+    end)
+  end
+
+  defp extract_pages(context, side, options) do
     geometry = for number <- 1..length(context.pages)//1, do: context.comparison_sizes[number]
 
     with {:ok, prepared} <- TextValidator.prepare(context),
@@ -193,8 +211,6 @@ defmodule NativeElixirPdfUtilities.Compare do
          |> Map.drop([:text_styles, :text_paint_indices, :applied_clip])
          |> Map.merge(%{tokens: words, warnings: warnings})
        end)}
-    else
-      error -> Diagnostics.with_source(error, context.comparison_source)
     end
   end
 
