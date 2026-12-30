@@ -14,6 +14,7 @@ defmodule NativeElixirPdfUtilities.Validators.RenderValidator do
 
   @common [:password, :format, :annotations, :background, :width]
   @gutter 8
+  @epsilon 2.220446049250313e-16
 
   @doc false
   @spec options(atom(), term(), term()) :: {:ok, map()} | {:error, Diagnostics.detailed_error()}
@@ -213,9 +214,9 @@ defmodule NativeElixirPdfUtilities.Validators.RenderValidator do
 
       {scale, width, height} =
         case sizing do
-          {:width, px} -> {px / w, px, ceil(px * h / w)}
-          {:height, px} -> {px / h, ceil(px * w / h), px}
-          {:dpi, dpi} -> {dpi / 72, ceil(w * dpi / 72), ceil(h * dpi / 72)}
+          {:width, px} -> {px / w, px, pixel_extent(px * h / w)}
+          {:height, px} -> {px / h, pixel_extent(px * w / h), px}
+          {:dpi, dpi} -> {dpi / 72, pixel_extent(w * dpi / 72), pixel_extent(h * dpi / 72)}
         end
 
       transform = [
@@ -236,6 +237,10 @@ defmodule NativeElixirPdfUtilities.Validators.RenderValidator do
   rescue
     ArithmeticError -> invalid("render scale exceeds the numeric range")
   end
+
+  # Allow for binary64 roundoff in the point extents and their scaled ratio
+  # before rounding a fractional edge up to the next pixel.
+  defp pixel_extent(pixels), do: ceil(pixels - 4 * @epsilon * pixels)
 
   defp sheet(tiles, width, columns) do
     cell = hd(tiles).width

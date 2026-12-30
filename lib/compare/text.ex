@@ -243,6 +243,7 @@ defmodule NativeElixirPdfUtilities.Compare.Text do
 
     cond do
       a.style.size != b.style.size -> :resized
+      a.style[:horizontal_size] != b.style[:horizontal_size] -> :resized
       a.style != b.style -> :restyled
       a.partner != b.page or abs(x - u) > tolerance or abs(y - v) > tolerance -> :moved
       abs(right - other_right) > tolerance or abs(bottom - other_bottom) > tolerance -> :resized

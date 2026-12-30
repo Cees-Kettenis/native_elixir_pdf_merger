@@ -211,7 +211,19 @@ defmodule NativeElixirPdfUtilities.Compare.Tokens do
     paint = Map.get(page.text_styles, span.source_index)
     horizontal = Map.get(span, :horizontal_scale, 100)
     orientation = [direction(a, b, scale * horizontal), direction(c, d, scale)]
-    style = %{size: size, paint: paint, render_mode: span.render_mode, orientation: orientation}
+
+    # Character spacing can mask a change in glyph width in the word's advance.
+    # Compose Tz with the text and graphics matrices before comparing sizes.
+    horizontal_size = :math.sqrt(a * a + b * b) * abs(scale * horizontal / 100)
+
+    style = %{
+      size: size,
+      horizontal_size: Float.round(horizontal_size, 8),
+      paint: paint,
+      render_mode: span.render_mode,
+      orientation: orientation
+    }
+
     {left, right} = Enum.min_max([-descent * x * scale, (1 - descent) * x * scale])
     {top, bottom} = Enum.min_max([-descent * y * scale, (1 - descent) * y * scale])
 

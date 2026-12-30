@@ -1,9 +1,9 @@
 defmodule NativeElixirPdfUtilities.RenderTest do
   use ExUnit.Case, async: true
 
-  alias NativeElixirPdfUtilities.{HtmlToPdf, Render}
+  alias NativeElixirPdfUtilities.{Compare, HtmlToPdf, Render}
   alias NativeElixirPdfUtilities.Pdf.IncrementalWriter
-  alias NativeElixirPdfUtilities.TestSupport.{Paths, ResourceBudget}
+  alias NativeElixirPdfUtilities.TestSupport.{Paths, PdfVisualCompare, ResourceBudget}
   alias NativeElixirPdfUtilities.Validators.ResourceBudgetValidator
 
   @red <<255, 0, 0, 255>>
@@ -41,6 +41,82 @@ defmodule NativeElixirPdfUtilities.RenderTest do
 
     assert {:ok, ^first} = Render.page(pdf, 1)
     assert {:ok, ^second} = Render.page(pdf, 2)
+  end
+
+  test "a fractional square has no extra row or column in previews, batches and sheets" do
+    square = %{width: 120, height: 120, data: :binary.copy(@red, 120 * 120)}
+
+    for side <- [100, 100.11] do
+      assert {:ok, pdf} =
+               HtmlToPdf.render("<style>html{background:red}</style>",
+                 page_size: {side, side},
+                 margin: 0
+               )
+
+      for sizing <- [[width: 120], [height: 120]] do
+        assert {:ok, <<137, "PNG", _::binary-size(12), 120::32, 120::32, _::binary>> = png} =
+                 Render.page(pdf, 1, sizing)
+
+        assert {:ok, ^png} = Render.thumbnail(pdf, 1, sizing)
+        assert {:ok, ^square} = Render.page(pdf, 1, [format: :rgba] ++ sizing)
+        assert {:ok, [^square]} = Render.pages(pdf, [format: :rgba] ++ sizing)
+      end
+
+      assert {:ok, ^square} = Render.contact_sheet(pdf, width: 120, format: :rgba)
+    end
+  end
+
+  test "scaled regions round real fractions up on either side of an exact aspect ratio" do
+    pdf =
+      document("1 0 0 rg 0 0 201 401 re f", %{
+        "MediaBox" => [0, 0, 200.22, 400.44],
+        "Rotate" => 90
+      })
+
+    red = %{width: 120, height: 60, data: :binary.copy(@red, 120 * 60)}
+    blue = %{red | data: :binary.copy(@blue, 120 * 60)}
+    assert {:ok, [^red, ^blue]} = Render.pages(pdf, width: 120, format: :rgba)
+    row = :binary.copy(@red, 120) <> :binary.copy(@white, 8) <> :binary.copy(@blue, 120)
+
+    assert {:ok, %{width: 248, height: 60, data: data}} =
+             Render.contact_sheet(pdf, width: 248, format: :rgba)
+
+    assert data == :binary.copy(row, 60)
+
+    for {side, pixels} <- [{100.1099, 120}, {100.11, 120}, {100.1101, 121}] do
+      assert {:ok, %{width: 120, height: ^pixels}} =
+               Render.page(pdf, 1, width: 120, region: [0, 0, 100.11, side], format: :rgba)
+
+      assert {:ok, %{height: 120, width: ^pixels}} =
+               Render.page(pdf, 1, height: 120, region: [0, 0, side, 100.11], format: :rgba)
+    end
+
+    assert {:ok, %{width: 27, height: 54}} =
+             Render.page(pdf, 1, dpi: 75, region: [0, 0, 25.92, 51.84], format: :rgba)
+  end
+
+  @tag :browser_parity
+  @tag :tmp_dir
+  test "a scaled square crop matches the solid Chromium and Poppler background", %{tmp_dir: dir} do
+    fixture = Paths.fixture("html_to_pdf/browser_parity/body_padding_background.html")
+    PdfVisualCompare.assert_browser_match!(fixture, artifact_dir: dir, max_average_delta: 0.01)
+    pdf = File.read!(Path.join(dir, "native.pdf"))
+
+    # Below the text the background is uniform, so scaling a 100.11 pt square
+    # must reproduce the solid 120 px reference crop without any border.
+    assert {:ok, png} = Render.page(pdf, 1, width: 120, region: [0, 60, 100.11, 160.11])
+
+    for engine <- ["chromium", "native"] do
+      page = PdfVisualCompare.read_ppm!(Path.join(dir, "#{engine}-1.ppm"))
+
+      pixels =
+        for y <- 60..179, into: <<>>, do: binary_part(page.pixels, y * page.width * 3, 120 * 3)
+
+      assert pixels == :binary.copy(<<221, 255, 221>>, 120 * 120)
+
+      assert %{data: ^pixels} =
+               PdfVisualCompare.assert_preview!(png, %{width: 120, height: 120, pixels: pixels})
+    end
   end
 
   test "an asset resolver reads each PDF's own fields even with identical object numbers" do
@@ -160,6 +236,106 @@ defmodule NativeElixirPdfUtilities.RenderTest do
 
     assert {:ok, %{data: @red}} =
              Render.page(pdf, 1, region: [0, 0, 2, 2], height: 1, format: :rgba)
+  end
+
+  @tag :tmp_dir
+  test "comparison detects narrower digits even when spacing preserves the advance", %{
+    tmp_dir: dir
+  } do
+    original = digits("(100000) Tj")
+    narrow = digits("50 Tz 18 Tc (100000) Tj")
+
+    [before, after_scaling] =
+      for pdf <- [original, narrow] do
+        [reference | _] = PdfVisualCompare.rasterize_pdf!(pdf, artifact_dir: dir)
+        assert {:ok, %{data: pixels}} = Render.page(pdf, 1, dpi: 72, format: :rgba)
+        [reference.pixels, for(<<rgb::24, 255 <- pixels>>, into: <<>>, do: <<rgb::24>>)]
+      end
+
+    for {a, b} <- Enum.zip(before, after_scaling) do
+      assert PdfVisualCompare.diff_stats(a, b).changed_pixels > 1_000
+    end
+
+    for mode <- [:strict, :visual] do
+      assert {:ok, %{complete?: true, changed?: true, changes: [change]}} =
+               Compare.compare(original, narrow, mode: mode, position_tolerance: 0)
+
+      assert %{type: :layout, action: :resized, original: a, revised: b} = change
+      assert a.text == b.text and a.text == "100000"
+      assert a.rect == b.rect and a.rect == [10, 46, 118, 76]
+      assert a.style.horizontal_size == 30 and b.style.horizontal_size == 15
+    end
+
+    assert {:ok, %{changed?: false}} = Compare.compare(original, narrow, mode: :content)
+    assert {:ok, %{changed?: false}} = Compare.compare(original, narrow, compare_layout: false)
+  end
+
+  test "equivalent glyph transforms and split runs preserve layout while digit edits remain text changes" do
+    original = digits("(100000) Tj")
+    narrow = digits("50 Tz 18 Tc (100000) Tj")
+
+    for equivalent <- [
+          "0.5 0 0 1 10 30 Tm 18 Tc [(10) (0000)] TJ",
+          "2 0 0 1 10 30 Tm 25 Tz 18 Tc (100) Tj (000) Tj"
+        ] do
+      assert {:ok, %{changed?: false, complete?: true}} =
+               Compare.compare(narrow, digits(equivalent), position_tolerance: 0)
+    end
+
+    mixed = digits("(100) Tj 50 Tz 18 Tc (000) Tj")
+
+    assert {:ok, %{changes: [%{type: :layout, revised: %{style: %{runs: runs}}}]}} =
+             Compare.compare(original, mixed)
+
+    assert [%{offset: 0, horizontal_size: 30.0}, %{offset: 3, horizontal_size: 15.0}] = runs
+
+    assert {:ok, %{changes: [%{type: :text, action: :modified}]}} =
+             Compare.compare(original, digits("(100001) Tj"))
+
+    balanced = digits("[(1) -145 (0) -145 (0) -145 (0) 145 (0) 145 (0) 145] TJ")
+
+    assert {:ok, %{changes: [%{type: :layout, action: :resized}]}} =
+             Compare.compare(original, balanced)
+
+    moved = digits("1 0 0 1 10.5 30 Tm (100000) Tj")
+    assert {:ok, %{changed?: false}} = Compare.compare(original, moved)
+
+    assert {:ok, %{changes: [%{action: :moved}]}} =
+             Compare.compare(original, moved, position_tolerance: 0)
+  end
+
+  test "long columns of scaled digits share the comparison work allowance" do
+    rows = String.duplicate("(100000) Tj 0 35 Td ", 256)
+    original = digits(rows, 9000)
+    narrow = digits("50 Tz 18 Tc " <> rows, 9000)
+    compare = fn -> Compare.compare(original, narrow) end
+
+    assert {{:ok, %{changes: [%{action: :resized, original: before}]} = report}, work} =
+             ResourceBudget.measure_operation(:max_work, compare)
+
+    assert String.split(before.text) == List.duplicate("100000", 256)
+    assert {:ok, ^report} = with_allowance(:max_work, work, compare)
+
+    assert {:error,
+            {:resource_limit_exceeded, %{stage: :limits, operation: :compare, message: message}}} =
+             with_allowance(:max_work, work - 1, compare)
+
+    assert message =~ "max_work"
+  end
+
+  defp digits(operations, height \\ 100) do
+    font = %{
+      "Subtype" => {:name, "Type1"},
+      "BaseFont" => {:name, "Courier"},
+      "FirstChar" => 48,
+      "LastChar" => 49,
+      "Widths" => [600, 600]
+    }
+
+    document("BT /F 30 Tf 10 30 Td #{operations} ET", %{
+      "MediaBox" => [0, 0, 200, height],
+      "Resources" => %{"Font" => %{"F" => font}}
+    })
   end
 
   test "thin table rules remain visible and fractional clips include the edge pixels" do
@@ -284,9 +460,13 @@ defmodule NativeElixirPdfUtilities.RenderTest do
   end
 
   defp with_raster_allowance(amount, draw) do
+    with_allowance(:max_raster_work, amount, draw)
+  end
+
+  defp with_allowance(key, amount, draw) do
     NativeElixirPdfUtilities.Operation.run(__MODULE__, :preview, fn ->
-      remaining = ResourceBudgetValidator.remaining(:max_raster_work)
-      :ok = ResourceBudgetValidator.reserve(:max_raster_work, remaining - amount, :limits)
+      remaining = ResourceBudgetValidator.remaining(key)
+      :ok = ResourceBudgetValidator.reserve(key, remaining - amount, :limits)
       draw.()
     end)
   end
@@ -323,6 +503,21 @@ defmodule NativeElixirPdfUtilities.RenderLimitsTest do
 
   alias NativeElixirPdfUtilities.{HtmlToPdf, Limits, Render}
   alias NativeElixirPdfUtilities.HtmlToPdf.PdfWriter
+
+  test "an exact square preview fits the last available pixel" do
+    limits = Limits.effective()
+    on_exit(fn -> Limits.install(limits) end)
+    {:ok, pdf} = PdfWriter.render([%{size: {100.11, 100.11}, boxes: []}])
+    Limits.install(%{limits | max_raster_pixels: 14_400})
+    assert {:ok, %{width: 120, height: 120}} = Render.page(pdf, 1, width: 120, format: :rgba)
+    Limits.install(%{limits | max_raster_pixels: 14_399})
+
+    assert {:error,
+            {:resource_limit_exceeded, %{stage: :limits, source: "page 1", message: message}}} =
+             Render.page(pdf, 1, width: 120)
+
+    assert message =~ "max_raster_pixels"
+  end
 
   @tag :tmp_dir
   test "pixel limits identify the requested page, input file or contact sheet", %{tmp_dir: dir} do
