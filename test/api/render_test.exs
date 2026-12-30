@@ -278,6 +278,43 @@ defmodule NativeElixirPdfUtilities.RenderLimitsTest do
   alias NativeElixirPdfUtilities.{HtmlToPdf, Limits, Render}
   alias NativeElixirPdfUtilities.HtmlToPdf.PdfWriter
 
+  test "preview limits apply to PDF operands independently of glyph design units" do
+    limits = Limits.effective()
+    on_exit(fn -> Limits.install(limits) end)
+
+    text = %{
+      type: :text,
+      text: "ABC",
+      x: 8,
+      y: 12,
+      font: "Helvetica",
+      font_size: 36,
+      color: {0, 0, 0}
+    }
+
+    page = fn box -> PdfWriter.render([%{size: {120, 64}, boxes: [box]}]) end
+    assert {:ok, large} = page.(%{text | font_size: 1520})
+
+    # The bundled Helvetica substitute's C reaches 1520 font units.
+    for box <- [text, Map.merge(text, %{text_stroke_width: 1, text_stroke_color: text.color})] do
+      Limits.install(limits)
+      assert {:ok, pdf} = page.(box)
+      assert {:ok, png} = Render.page(pdf, 1, dpi: 72)
+
+      for magnitude <- [1520, 1519] do
+        Limits.install(%{limits | max_numeric_magnitude: magnitude})
+        assert {:ok, ^png} = Render.page(pdf, 1, dpi: 72)
+        assert {:ok, ^png} = Render.thumbnail(pdf, 1, width: 120)
+        assert {:ok, ^png} = Render.contact_sheet(pdf, width: 120)
+      end
+    end
+
+    assert {:error, {:invalid_pdf_input, %{stage: :content, operation: :page, message: message}}} =
+             Render.page(large, 1, dpi: 72)
+
+    assert message =~ "Tf"
+  end
+
   test "preview work is admitted before rasterization" do
     limits = Limits.effective()
     on_exit(fn -> Limits.install(limits) end)

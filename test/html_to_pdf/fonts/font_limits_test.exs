@@ -397,6 +397,30 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.FontLimitsTest do
     end
   end
 
+  test "text ink uses font design units while authored dimensions retain their limits" do
+    limits = Limits.effective()
+    opts = [system_font_discovery: false, page_size: {240, 160}, margin: 5]
+
+    for html <- [
+          "<a href='https://example.org'>Link</a>",
+          "<p style='text-decoration:underline'>gyABC</p>",
+          "<p style='text-shadow:1px 2px 2px blue'>ABC</p>",
+          "<p style='filter:brightness(1)'>ABC</p>",
+          "<style>p::first-letter{initial-letter:2;initial-letter-wrap:all}</style><p>Apple and pear and several other fruits</p>"
+        ] do
+      Limits.install(limits)
+      assert {:ok, pdf} = HtmlToPdf.render(html, opts)
+      Limits.install(%{limits | max_numeric_magnitude: 1000})
+      assert {:ok, ^pdf} = HtmlToPdf.render(html, opts)
+    end
+
+    assert {:error, {:resource_limit_exceeded, diagnostic}} =
+             HtmlToPdf.render("<table width=1001><tr><td>ok</td></tr></table>", opts)
+
+    assert diagnostic.stage == :style and diagnostic.operation == :render
+    assert diagnostic.source == "width=1001" and diagnostic.message =~ "max_numeric_magnitude"
+  end
+
   test "ordinary document fonts remain supported and share budgets with page furniture" do
     data = File.read!(Paths.project("priv/fonts/dejavu/DejaVuSans.ttf"))
 

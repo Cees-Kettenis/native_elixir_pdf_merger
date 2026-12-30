@@ -2,6 +2,7 @@ defmodule NativeElixirPdfUtilities.Validators.FontOutlineValidator do
   @moduledoc false
   alias NativeElixirPdfUtilities.Validators.{
     FontValidator,
+    HtmlValidator,
     TrueTypeSubsetValidator,
     TrueTypeGlyphValidator
   }
@@ -96,7 +97,6 @@ defmodule NativeElixirPdfUtilities.Validators.FontOutlineValidator do
           {:ok, [{integer(), [number()]}]} | {:error, {atom(), map()}}
   def prepare_commands(font, id) do
     with {:ok, path} <- prepare_path(font, id) do
-      # Only prepare_path's canonical absolute M/L/Q/C/Z output enters here.
       # Convert quadratics once so clipping and typography share subdivision.
       {commands, _} =
         Enum.map_reduce(path_segments(path), {0, 0}, fn {operation, coordinates}, {px, py} ->
@@ -133,15 +133,15 @@ defmodule NativeElixirPdfUtilities.Validators.FontOutlineValidator do
   @doc false
   @spec path_segments(binary()) :: [{binary(), [number()]}]
   def path_segments(path) do
+    # Only prepare_path's canonical M/L/Q/C/Z output enters here. Its bounded
+    # font design units have not yet been scaled to CSS or page coordinates.
     Regex.scan(~r/([MLQCZ])([^MLQCZ]*)/, path)
     |> Enum.map(fn [_, operation, source] ->
       coordinates =
         source
         |> String.split()
         |> Enum.map(fn token ->
-          {number, ""} =
-            NativeElixirPdfUtilities.Validators.HtmlValidator.parse_css_number(token)
-
+          {number, ""} = HtmlValidator.parse_number(token)
           number
         end)
 
