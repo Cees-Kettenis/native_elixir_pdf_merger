@@ -334,6 +334,33 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PublishingInteractionsTest do
     end
   end
 
+  test "alternating named pages keep each note and page counter with its source" do
+    sections =
+      Enum.map_join(1..6, fn n ->
+        name = if rem(n, 2) == 0, do: "wide", else: "narrow"
+        "<section style='page:#{name}'>Body#{n}<span>Note#{n}</span></section>"
+      end)
+
+    html = """
+    <style>
+      @page{size:240pt 180pt;margin:24pt;@bottom-center{content:'Page ' counter(page) '/' counter(pages)}}
+      @page wide{size:300pt 180pt}
+      body{margin:0;font:10pt/12pt 'DejaVu Sans'}span{float:footnote}
+    </style>#{sections}
+    """
+
+    assert {:ok, pdf} = HtmlToPdf.render(html)
+    assert {:ok, %{pages: pages}} = Text.extract_spans(pdf)
+    assert length(pages) == 6
+
+    for {page, n} <- Enum.with_index(pages, 1) do
+      text = Enum.map_join(page.spans, & &1.text)
+      assert text =~ "Body#{n}"
+      assert Regex.scan(~r/Note[0-9]+/, text) == [["Note#{n}"]]
+      assert text =~ "Page #{n}/6"
+    end
+  end
+
   test "deferred float queues continue in source order and last placement settles" do
     for defer <- ["1", "last", "-1"] do
       html =

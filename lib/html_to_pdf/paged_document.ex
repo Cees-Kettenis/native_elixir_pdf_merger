@@ -162,8 +162,10 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PagedDocument do
              pages,
              &Map.merge(&1, %{margins: CssValueValidator.edges(0.0), page_name: "", blank: false})
            ),
-         next = %{state | total: length(pages), locations: locations(pages)},
-         {:ok, next} <- allocate(registry, pages, [], next),
+         {locations, note_tops} = locations(pages, registry),
+         sheets = List.to_tuple(pages),
+         next = %{state | total: tuple_size(sheets), locations: locations},
+         {:ok, next} <- allocate(registry, sheets, note_tops, next),
          pages = continuation_pages(pages, next.extra),
          next = %{next | total: length(pages)} do
       if Map.drop(next, [:extra]) == Map.drop(state, [:extra]) do
@@ -334,17 +336,18 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PagedDocument do
          {:ok, resolved} <-
            FontFallback.resolve(resolved, Keyword.get(opts, :unsupported_glyphs, :replace)),
          {:ok, result, pages} <- layout_segments(resolved, opts, explicit, layout, state),
-         locations = locations(pages),
+         {locations, note_tops} = locations(pages, registry),
+         sheets = List.to_tuple(pages),
          next = %{
            state
-           | total: length(pages),
+           | total: tuple_size(sheets),
              locations: locations,
              starts: page_starts(pages),
-             page_values: page_counter_values(pages, tree),
+             page_values: page_counter_values(pages, tree, tuple_size(sheets)),
              targets: target_values(registry, locations)
          },
-         next = %{next | note_values: note_counter_values(registry, next, pages)},
-         {:ok, next} <- allocate(registry, pages, opts, next),
+         next = %{next | note_values: note_counter_values(registry, next, sheets)},
+         {:ok, next} <- allocate(registry, sheets, note_tops, next),
          pages = continuation_pages(pages, next.extra),
          {:ok, pages} <- prepare_transformed_pages(pages, result, tree, registry, opts, explicit),
          next = %{next | total: length(pages)} do
@@ -694,16 +697,32 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PagedDocument do
     Map.new(registry.targets, fn {name, id} -> {name, Map.get(locations, id, 0)} end)
   end
 
-  defp locations(pages) do
+  # A note may move between passes. Keep the first call on each physical
+  # page, alongside the first destination in the document.
+  defp locations(pages, registry) do
+    notes = MapSet.new(registry.notes, &elem(&1, 0))
+
     pages
     |> Enum.with_index(1)
-    |> Enum.reduce(%{}, fn {page, index}, acc -> events(page.boxes, index, acc) end)
+    |> Enum.reduce({%{}, %{}}, fn {page, index}, acc -> events(page.boxes, index, notes, acc) end)
   end
 
-  defp events(boxes, page, acc) do
+  defp events(boxes, page, notes, acc) do
     Enum.reduce(boxes, acc, fn box, acc ->
-      acc = Enum.reduce(Map.get(box, :publishing_targets, []), acc, &Map.put_new(&2, &1, page))
-      events(Map.get(box, :boxes, []), page, acc)
+      acc =
+        Enum.reduce(Map.get(box, :publishing_targets, []), acc, fn id, {locations, tops} ->
+          tops =
+            if MapSet.member?(notes, id),
+              do:
+                Map.put_new_lazy(tops, {page, id}, fn ->
+                  elem(PageGeometry.box_vertical_bounds(box), 0)
+                end),
+              else: tops
+
+          {Map.put_new(locations, id, page), tops}
+        end)
+
+      events(Map.get(box, :boxes, []), page, notes, acc)
     end)
   end
 
@@ -717,15 +736,14 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PagedDocument do
         nodes -> chunk_page_nodes(nodes)
       end
 
-    Enum.reduce_while(segments, {:ok, nil, [], %{}}, fn segment,
-                                                        {:ok, result, pages, group_counts} ->
+    Enum.reduce_while(segments, {:ok, nil, [], 1, %{}}, fn segment,
+                                                           {:ok, result, pages, number,
+                                                            group_counts} ->
       {name, groups} =
         case segment do
           [] -> {"", []}
           [{key, _} | _] -> key
         end
-
-      number = length(pages) + 1
 
       positioned =
         Enum.group_by(groups, &elem(&1, 0), fn {_, id} -> Map.get(group_counts, id, 0) + 1 end)
@@ -750,7 +768,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PagedDocument do
            measured =
              Map.put(measured, :publishing_context, %{
                reserves: state.reserves,
-               page_offset: length(pages),
+               page_offset: number - 1,
                minimum_pages: state.minimum_pages
              }),
            {:ok, placed} <-
@@ -763,32 +781,27 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PagedDocument do
           Enum.with_index(placed, fn page, index ->
             page
             |> Map.put(:page_name, name)
+            |> Map.put(:blank, Enum.any?(page.boxes, &(Map.get(&1, :role) == :publishing_blank)))
             |> Map.put(:page_groups, group_positions(positioned, index))
             |> Map.put_new(:margins, measured.margins)
             |> Map.put_new(:page_box_margins, page_margins)
           end)
 
+        count = length(placed)
+
         group_counts =
           Enum.reduce(groups, group_counts, fn {_, id}, counts ->
-            Map.update(counts, id, length(placed), &(&1 + length(placed)))
+            Map.update(counts, id, count, &(&1 + count))
           end)
 
         {:cont,
-         {:ok, result || measured,
-          pages ++
-            Enum.map(placed, fn page ->
-              Map.put(
-                page,
-                :blank,
-                Enum.any?(page.boxes, &(Map.get(&1, :role) == :publishing_blank))
-              )
-            end), group_counts}}
+         {:ok, result || measured, Enum.reverse(placed, pages), number + count, group_counts}}
       else
         error -> {:halt, error}
       end
     end)
     |> case do
-      {:ok, measured, pages, _groups} -> {:ok, measured, pages}
+      {:ok, measured, pages, _number, _groups} -> {:ok, measured, Enum.reverse(pages)}
       error -> error
     end
   end
@@ -829,7 +842,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PagedDocument do
         number,
         false,
         tree.page_spread.first,
-        group_positions(positions, length(pages))
+        positions
       )
 
     with {:ok, options, page_margins} <- page_options(selected, opts, explicit, first_style(tree)),
@@ -856,7 +869,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PagedDocument do
 
       cond do
         rest == [] ->
-          {:ok, pages ++ [first]}
+          {:ok, Enum.reverse([first | pages])}
 
         first.blank ->
           varying_pages(
@@ -867,8 +880,8 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PagedDocument do
             state,
             name,
             number + 1,
-            pages ++ [first],
-            positions
+            [first | pages],
+            group_positions(positions, 1)
           )
 
         true ->
@@ -884,8 +897,8 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PagedDocument do
               state,
               name,
               number + 1,
-              pages ++ [first],
-              positions
+              [first | pages],
+              group_positions(positions, 1)
             )
           else
             CssPublishingValidator.failure(
@@ -1132,7 +1145,8 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PagedDocument do
     end)
   end
 
-  defp allocate(registry, pages, _opts, state) do
+  defp allocate(registry, pages, note_tops, state) do
+    count = tuple_size(pages)
     initial = %{state | reserves: %{}, extra: %{}, float_queues: %{}}
 
     items =
@@ -1150,8 +1164,8 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PagedDocument do
       target =
         cond do
           kind == :footnote -> minimum
-          defer == :last -> max(length(pages), minimum)
-          defer < 0 -> max(length(pages) + 1 + defer, minimum)
+          defer == :last -> max(count, minimum)
+          defer < 0 -> max(count + 1 + defer, minimum)
           true -> minimum + defer
         end
 
@@ -1171,18 +1185,21 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PagedDocument do
       target =
         if kind == :float, do: max(target, Map.get(next.float_queues, queue, 1)), else: target
 
-      page = Enum.at(pages, min(target, length(pages)) - 1)
+      sheet = min(target, count)
+      page = elem(pages, sheet - 1)
       width = elem(page.size, 0) - page.margins.left - page.margins.right
       full = elem(page.size, 1) - page.margins.top - page.margins.bottom
 
       existing = Map.get(next.reserves, target, %{top: 0.0, bottom: 0.0})
-      call_top = event_top(page.boxes, id) || elem(page.size, 1) - page.margins.top
       line = Map.get(node.style, :line_height, node.style.font_size * 1.2)
 
       available =
-        if kind == :footnote,
-          do: max(call_top - page.margins.bottom - line - existing.bottom - 6.0, line),
-          else: full - existing.top - existing.bottom
+        if kind == :footnote do
+          call_top = Map.get(note_tops, {sheet, id}, elem(page.size, 1) - page.margins.top)
+          max(call_top - page.margins.bottom - line - existing.bottom - 6.0, line)
+        else
+          full - existing.top - existing.bottom
+        end
 
       selected =
         CssPageValidator.select(
@@ -1305,7 +1322,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PagedDocument do
              ),
            target =
              if(
-               kind == :float and defer in [:last, -1] and target <= length(pages) and
+               kind == :float and defer in [:last, -1] and target <= count and
                  top - bottom > body_free_space(page),
                do: target + 1,
                else: target
@@ -1424,14 +1441,6 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PagedDocument do
     end
   end
 
-  defp event_top(boxes, id) do
-    Enum.find_value(boxes, fn box ->
-      if id in Map.get(box, :publishing_targets, []),
-        do: elem(PageGeometry.box_vertical_bounds(box), 0),
-        else: event_top(Map.get(box, :boxes, []), id)
-    end)
-  end
-
   defp body_free_space(page) do
     boxes =
       Enum.reject(
@@ -1543,8 +1552,8 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PagedDocument do
   defp check_allocation_geometry(number, template, {pages, registry}) do
     case registry do
       %{page_layout: {base, explicit}} ->
-        count = length(pages)
-        sheet = Enum.at(pages, min(number, count) - 1)
+        count = tuple_size(pages)
+        sheet = elem(pages, min(number, count) - 1)
 
         selection =
           CssPageValidator.select(
@@ -1582,7 +1591,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PagedDocument do
     {values, _} =
       Enum.map_reduce(registry.notes, %{}, fn {id, number, node}, pages ->
         page = Map.get(state.locations, id, 1)
-        sheet = Enum.at(sheets, page - 1)
+        sheet = elem(sheets, page - 1)
 
         selected =
           CssPageValidator.select(
@@ -1627,7 +1636,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PagedDocument do
     Map.new(values)
   end
 
-  defp page_counter_values(pages, tree) do
+  defp page_counter_values(pages, tree, total) do
     base = first_style(tree)
 
     {values, _} =
@@ -1654,7 +1663,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PagedDocument do
             apply_declarations(Style.anonymous_box_style(base, :block), declarations)
           )
 
-        counters = advance_page_counters(style, counters, length(pages))
+        counters = advance_page_counters(style, counters, total)
         {{n, CounterState.value(counters, "page")}, counters}
       end)
 
@@ -1747,13 +1756,13 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PagedDocument do
                  decoration ++ page.boxes ++ Map.get(state.extra, number, []) ++ margin_paints
            },
            {:ok, page} <- page_metadata(page, selected, page_style, registry, state, number) do
-        {:cont, {:ok, pages ++ [page], page_counters}}
+        {:cont, {:ok, [page | pages], page_counters}}
       else
         error -> {:halt, error}
       end
     end)
     |> case do
-      {:ok, pages, _counters} -> {:ok, pages}
+      {:ok, pages, _counters} -> {:ok, Enum.reverse(pages)}
       error -> error
     end
   end

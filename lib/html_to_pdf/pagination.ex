@@ -718,6 +718,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Pagination do
   defp prepare_positioned_source_planes(sources, pages, pagination_order, opts) do
     alias NativeElixirPdfUtilities.Validators.{EmbeddedFormValidator, HtmlFormValidator}
     context = NativeElixirPdfUtilities.HtmlToPdf.ResourceContext.current()
+    pages = List.to_tuple(pages)
 
     Map.new(sources, fn {owner, entries} ->
       groups =
@@ -734,7 +735,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Pagination do
 
           if Enum.any?(boxes, &is_map(Map.get(&1, :form_control))) do
             [{first, index} | _] = entries
-            page = Enum.at(pages, index)
+            page = elem(pages, index)
 
             with {:ok, [prepared], fields} <-
                    HtmlFormValidator.prepare_scoped(
@@ -814,7 +815,14 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Pagination do
           end
         end)
 
-      continue_spanning_cell_pages(pages, sources, consumed, margins)
+      continue_spanning_cell_pages(
+        Enum.reverse(pages),
+        length(pages),
+        hd(pages).size,
+        sources,
+        consumed,
+        margins
+      )
     else
       pages
     end
@@ -822,9 +830,8 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Pagination do
 
   # Genuine source flow can outlive the measured table surfaces when an atomic
   # control was deferred. Carry only unpaid native units into actual page clips.
-  defp continue_spanning_cell_pages(pages, sources, consumed, margins) do
+  defp continue_spanning_cell_pages(pages, count, page_size, sources, consumed, margins) do
     alias NativeElixirPdfUtilities.Validators.HtmlTableValidator
-    page_size = hd(pages).size
 
     {:ok, overflow} =
       HtmlTableValidator.prepare_cell_overflow_fragments(
@@ -838,10 +845,10 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Pagination do
 
     case overflow do
       [] ->
-        pages
+        Enum.reverse(pages)
 
       _ ->
-        check_page_count(length(pages) + 1)
+        check_page_count(count + 1)
 
         {:ok, boxes, next} =
           HtmlTableValidator.prepare_cell_page_fragments(
@@ -853,7 +860,9 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Pagination do
           |> propagate_error()
 
         continue_spanning_cell_pages(
-          pages ++ [%{size: page_size, boxes: boxes}],
+          [%{size: page_size, boxes: boxes} | pages],
+          count + 1,
+          page_size,
           sources,
           next,
           margins
