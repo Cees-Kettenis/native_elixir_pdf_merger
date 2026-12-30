@@ -573,9 +573,8 @@ defmodule NativeElixirPdfUtilities.Validators.TextResourceValidator do
   end
 
   defp prepare_cid_cmap(document, stream, dictionary, page, font, preparation, seen) do
-    with {:ok, preparation} <-
-           reserve_cmap_work(stream, preparation, page, font, "Type0 Encoding"),
-         stream = strip_cmap_comments(stream),
+    with {:ok, stream, preparation} <-
+           prepare_cmap_stream(stream, preparation, page, font, "Type0 Encoding"),
          dependency = dictionary["UseCMap"] || named_base(stream),
          {:ok, parent, preparation} <-
            if(dependency,
@@ -641,8 +640,8 @@ defmodule NativeElixirPdfUtilities.Validators.TextResourceValidator do
            {:ok, dictionary} <- Reader.dictionary(document, value),
            {:ok, stream, preparation} <-
              TextValidator.decoded_stream(document, value, page, preparation),
-           {:ok, preparation} <- reserve_cmap_work(stream, preparation, page, font, "ToUnicode"),
-           stream = strip_cmap_comments(stream),
+           {:ok, stream, preparation} <-
+             prepare_cmap_stream(stream, preparation, page, font, "ToUnicode"),
            {:ok, base} <- unicode_base(dictionary, stream, page, font),
            {:ok, parent, preparation} <-
              read_unicode_cmap(document, base, page, font, preparation, seen),
@@ -672,7 +671,7 @@ defmodule NativeElixirPdfUtilities.Validators.TextResourceValidator do
   end
 
   defp named_base(stream) do
-    case Regex.run(~r/\/([^#{@cmap_whitespace}]+)#{@cmap_space}+usecmap\b/, stream) do
+    case Regex.run(~r/\/([^#{@cmap_whitespace}()]+)#{@cmap_space}+usecmap\b/, stream) do
       [_, name] -> {:name, name}
       nil -> nil
     end
@@ -1341,81 +1340,133 @@ defmodule NativeElixirPdfUtilities.Validators.TextResourceValidator do
       error(:cmap, reason, diagnostic.message, page: page, font: font)
   end
 
-  defp strip_cmap_comments(stream) do
-    # A percent byte inside a hexadecimal string is invalid data, not a comment.
-    Regex.replace(~r/<<|<[^>]*>|%[^\r\n\f]*/, stream, fn token ->
-      if String.starts_with?(token, "%"), do: "", else: token
-    end)
-  end
-
-  # Reserve expansion and lookup work independently of retained map cardinality.
-  # The normal parsers below remain responsible for syntax and mapping validity.
-  defp reserve_cmap_work(stream, preparation, page, font, label) do
+  defp prepare_cmap_stream(stream, preparation, page, font, label) do
     if byte_size(stream) > Limits.get(:max_input_bytes) do
       error(:cmap, :resource_limit_exceeded, "#{label} CMap exceeds max_input_bytes",
         page: page,
         font: font
       )
     else
-      reserve_cmap_sections(stream, preparation, page, font, label)
+      with {:ok, preparation} <- charge_cmap_work(preparation, byte_size(stream), page, font),
+           {:ok, syntax} <- cmap_syntax(stream, :code, <<>>),
+           {:ok, preparation} <- reserve_cmap_sections(syntax, preparation, page, font, label) do
+        {:ok, syntax, preparation}
+      else
+        :unterminated ->
+          error(:cmap, :invalid_pdf_input, "#{label} CMap literal string is unterminated",
+            font: font
+          )
+
+        {:error, _} = error ->
+          error
+      end
     end
   end
 
-  defp reserve_cmap_sections(stream, preparation, page, font, label) do
-    uncommented = strip_cmap_comments(stream)
+  # Keep an empty string token so a literal inside a mapping remains invalid.
+  # A percent byte inside a hexadecimal string is invalid data, not a comment.
+  defp cmap_syntax(stream, context, acc) do
+    case {context, stream} do
+      {depth, <<>>} when is_integer(depth) ->
+        :unterminated
 
+      {_, <<>>} ->
+        {:ok, acc}
+
+      {:code, <<?%, rest::binary>>} ->
+        cmap_syntax(rest, :comment, acc)
+
+      {:comment, <<byte, rest::binary>>} when byte in [?\r, ?\n, ?\f] ->
+        cmap_syntax(rest, :code, <<acc::binary, byte>>)
+
+      {:comment, <<_, rest::binary>>} ->
+        cmap_syntax(rest, :comment, acc)
+
+      {:code, <<"<<", rest::binary>>} ->
+        cmap_syntax(rest, :code, <<acc::binary, "<<">>)
+
+      {:code, <<?<, rest::binary>>} ->
+        cmap_syntax(rest, :hex, <<acc::binary, ?<>>)
+
+      {:hex, <<?>, rest::binary>>} ->
+        cmap_syntax(rest, :code, <<acc::binary, ">">>)
+
+      {:code, <<?(, rest::binary>>} ->
+        cmap_syntax(rest, 1, acc)
+
+      {depth, <<?\\, _, rest::binary>>} when is_integer(depth) ->
+        cmap_syntax(rest, depth, acc)
+
+      {depth, <<?(, rest::binary>>} when is_integer(depth) ->
+        cmap_syntax(rest, depth + 1, acc)
+
+      {1, <<?), rest::binary>>} ->
+        cmap_syntax(rest, :code, <<acc::binary, "()">>)
+
+      {depth, <<?), rest::binary>>} when is_integer(depth) ->
+        cmap_syntax(rest, depth - 1, acc)
+
+      {depth, <<_, rest::binary>>} when is_integer(depth) ->
+        cmap_syntax(rest, depth, acc)
+
+      {_, <<byte, rest::binary>>} ->
+        cmap_syntax(rest, context, <<acc::binary, byte>>)
+    end
+  end
+
+  # Reserve expansion and lookup work independently of retained map cardinality.
+  # The normal parsers below remain responsible for syntax and mapping validity.
+  defp reserve_cmap_sections(stream, preparation, page, font, label) do
     mapping_pattern =
       if label == "ToUnicode", do: @unicode_mapping_section, else: @cid_mapping_section
 
     sections =
-      Regex.scan(mapping_pattern, uncommented) ++
-        Enum.map(Regex.scan(@codespace_section, uncommented), fn [section, count, _body] ->
+      Regex.scan(mapping_pattern, stream) ++
+        Enum.map(Regex.scan(@codespace_section, stream), fn [section, count, _body] ->
           [section, count, "codespacerange"]
         end)
 
-    with {:ok, preparation} <- charge_cmap_work(preparation, byte_size(stream), page, font) do
-      Enum.reduce_while(sections, {:ok, preparation}, fn [section, _count, operator],
-                                                         {:ok, preparation} ->
-        entries =
-          case operator do
-            range when range in ["bfrange", "cidrange", "notdefrange"] ->
-              Regex.scan(
-                ~r/<(#{@cmap_hex_body})>#{@cmap_space}*<(#{@cmap_hex_body})>#{@cmap_space}*(?:\[[^\]]*\]|<#{@cmap_hex_body}>|\d+)/,
-                section
+    Enum.reduce_while(sections, {:ok, preparation}, fn [section, _count, operator],
+                                                       {:ok, preparation} ->
+      entries =
+        case operator do
+          range when range in ["bfrange", "cidrange", "notdefrange"] ->
+            Regex.scan(
+              ~r/<(#{@cmap_hex_body})>#{@cmap_space}*<(#{@cmap_hex_body})>#{@cmap_space}*(?:\[[^\]]*\]|<#{@cmap_hex_body}>|\d+)/,
+              section
+            )
+
+          _ ->
+            Regex.scan(
+              ~r/<#{@cmap_hex_body}>#{@cmap_space}*(?:<#{@cmap_hex_body}>|\d+)/,
+              section
+            )
+        end
+
+      Enum.reduce_while(entries, {:ok, preparation}, fn entry, {:ok, preparation} ->
+        count =
+          case entry do
+            [_, first, last] ->
+              max(
+                :binary.decode_unsigned(hex_bytes(last)) -
+                  :binary.decode_unsigned(hex_bytes(first)) + 1,
+                0
               )
 
-            _ ->
-              Regex.scan(
-                ~r/<#{@cmap_hex_body}>#{@cmap_space}*(?:<#{@cmap_hex_body}>|\d+)/,
-                section
-              )
+            [_] ->
+              1
           end
 
-        Enum.reduce_while(entries, {:ok, preparation}, fn entry, {:ok, preparation} ->
-          count =
-            case entry do
-              [_, first, last] ->
-                max(
-                  :binary.decode_unsigned(hex_bytes(last)) -
-                    :binary.decode_unsigned(hex_bytes(first)) + 1,
-                  0
-                )
-
-              [_] ->
-                1
-            end
-
-          case charge_cmap_work(preparation, count, page, font) do
-            {:ok, preparation} -> {:cont, {:ok, preparation}}
-            error -> {:halt, error}
-          end
-        end)
-        |> case do
+        case charge_cmap_work(preparation, count, page, font) do
           {:ok, preparation} -> {:cont, {:ok, preparation}}
           error -> {:halt, error}
         end
       end)
-    end
+      |> case do
+        {:ok, preparation} -> {:cont, {:ok, preparation}}
+        error -> {:halt, error}
+      end
+    end)
   end
 
   defp charge_cmap_work(preparation, work, page, font) do

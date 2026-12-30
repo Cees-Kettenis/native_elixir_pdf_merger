@@ -3326,6 +3326,101 @@ Before After"} =
     assert Text.extract(pdf, layout: false) == {:ok, "B"}
   end
 
+  test "ToUnicode literals cannot supply mappings, codespaces or a base CMap" do
+    cmap = ~S"""
+    % An unmatched ( in a comment does not start a string.
+    /Note (100%) def 1 begincodespacerange <00> <FF> endcodespacerange
+    1 beginbfchar <41> <0041> endbfchar
+    1 beginbfrange <42> <42> [<0042>] endbfrange
+    /Note (1 beginbfchar <41> <005A> endbfchar) def
+    /Info << /Note ((nested) \) /Unused usecmap \( \\) >> def
+    /Note (1 begincodespacerange <0000> <FFFF> endcodespacerange
+           1 beginbfrange <42> <42> <0059> endbfrange) def
+    """
+
+    source =
+      page_pdf("BT /F1 10 Tf (AB) Tj ET", font: "<< /Type /Font /ToUnicode 7 0 R >>", cmap: cmap)
+
+    assert {:ok, "AB"} = Text.extract(source, layout: false)
+  end
+
+  test "Type0 literals cannot select a base, change writing mode or override CID widths" do
+    cmap =
+      "1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfrange <41> <42> <0041> endbfrange"
+
+    encoding = """
+    /Note (/Unused usecmap /WMode 1 def) def
+    /Note (100%) def /WMode 0 def 1 begincodespacerange <00> <FF> endcodespacerange
+    1 begincidchar <41> 5 endcidchar
+    1 beginnotdefchar <42> 6 endnotdefchar
+    /Note (1 begincidrange <41> <41> 9 endcidrange
+           1 beginnotdefrange <42> <42> 9 endnotdefrange) def
+    """
+
+    source =
+      page_pdf("BT /F1 10 Tf 1 0 0 1 10 20 Tm (AB) Tj ET",
+        font:
+          "<< /Type /Font /Subtype /Type0 /Encoding 9 0 R /DescendantFonts [8 0 R] /ToUnicode 7 0 R >>",
+        cmap: cmap,
+        descendant: "<< /Type /Font /Subtype /CIDFontType2 /DW 500 /W [5 [1000 2000]] >>",
+        extra_objects: [{9, stream_object("", encoding)}]
+      )
+
+    assert {:ok, %{pages: [%{spans: [span]}]}} = Text.extract_spans(source)
+    assert {span.text, span.end_x} == {"AB", 40.0}
+  end
+
+  test "CMap work includes literal bytes but skips declarations inside them" do
+    original = Limits.effective()
+    on_exit(fn -> Limits.install(original) end)
+    prefix = "1 begincodespacerange <00> <FF> endcodespacerange "
+
+    cmap =
+      prefix <> "1 beginbfchar <41> <0041> endbfchar (1 beginbfrange <00> <FF> <0000> endbfrange)"
+
+    encoding =
+      prefix <> "1 begincidchar <41> 5 endcidchar (1 begincidrange <00> <FF> 0 endcidrange)"
+
+    content = "BT /F1 10 Tf (A) Tj ET"
+
+    source =
+      page_pdf(content,
+        font:
+          "<< /Type /Font /Subtype /Type0 /Encoding 9 0 R /DescendantFonts [8 0 R] /ToUnicode 7 0 R >>",
+        cmap: cmap,
+        extra_objects: [{9, stream_object("", encoding)}]
+      )
+
+    prepare = resource_preparation(source, content)
+    # Two codespaces, two mappings and two lookup probes.
+    work = byte_size(cmap) + byte_size(encoding) + 6
+    Limits.install(%{original | max_work: work})
+    assert {:ok, _} = prepare.()
+    Limits.install(%{original | max_work: work - 1})
+    assert {:error, {:resource_limit_exceeded, diagnostic}} = prepare.()
+    assert diagnostic.stage == :limits and diagnostic.message =~ "CMap processing work"
+  end
+
+  test "unexpected and unterminated CMap strings remain invalid" do
+    prefix = "1 begincodespacerange <00> <FF> endcodespacerange "
+
+    for section <- [
+          "1 beginbfchar <41> (unused) <0041> endbfchar",
+          "1 beginbfrange <41> <41> [<0041> (unused)] endbfrange",
+          "1 beginbfchar <41> <0041> endbfchar /Note (missing closing parenthesis"
+        ] do
+      source =
+        page_pdf("BT /F1 10 Tf (A) Tj ET",
+          font: "<< /Type /Font /ToUnicode 7 0 R >>",
+          cmap: prefix <> section
+        )
+
+      assert {:error, {:invalid_pdf_input, diagnostic}} = Text.extract(source)
+      assert diagnostic.stage == :cmap and diagnostic.operation == :extract
+      assert diagnostic.module == Text and diagnostic.message =~ "page 1"
+    end
+  end
+
   test "limits aggregate ToUnicode mappings across ordered sections" do
     original_limits = Limits.effective()
     on_exit(fn -> Limits.install(original_limits) end)
