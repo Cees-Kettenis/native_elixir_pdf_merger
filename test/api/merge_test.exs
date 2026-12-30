@@ -202,6 +202,50 @@ defmodule NativeElixirPdfUtilities.MergeGlobalStateTest do
     end
   end
 
+  test "destination collisions charge each candidate before copying reserved names" do
+    alias NativeElixirPdfUtilities.TestSupport.ResourceBudget
+
+    source = fn names ->
+      destinations = Enum.map_join(names, " ", &"/#{&1} [3 0 R /Fit]")
+
+      merge_pdf([
+        {1, "<< /Type /Catalog /Pages 2 0 R /Dests << #{destinations} >> >>"},
+        {2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"},
+        {3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>"}
+      ])
+    end
+
+    first = source.(["topic", "topic~2", "topic~3"])
+    distinct = source.(["other"])
+    repeated = source.(["topic"])
+
+    assert {{:ok, _}, baseline} =
+             ResourceBudget.measure_operation(:max_work, fn -> Merge.merge([first, distinct]) end)
+
+    work = baseline + byte_size("topic~2topic~3topic~4")
+    limits = Limits.effective()
+    Limits.install(%{limits | max_work: work - 1})
+
+    assert {:error, {:resource_limit_exceeded, diagnostic}} = Merge.merge([first, repeated])
+    assert diagnostic.stage == :limits
+    assert diagnostic.operation == :merge
+    assert diagnostic.module == Merge
+    assert diagnostic.message =~ "max_work"
+
+    Limits.install(%{limits | max_work: work})
+    assert {:ok, output} = Merge.merge([first, repeated])
+    Limits.install(limits)
+
+    assert {:ok, %{catalog: catalog, pages: [first_page, second_page]}} =
+             Reader.read_validated(output)
+
+    for key <- ["topic", "topic~2", "topic~3"] do
+      assert catalog["Dests"][key] == [{:ref, first_page.ref}, {:name, "Fit"}]
+    end
+
+    assert catalog["Dests"]["topic~4"] == [{:ref, second_page.ref}, {:name, "Fit"}]
+  end
+
   test "named links survive merge at the exact work boundary" do
     source =
       merge_pdf([

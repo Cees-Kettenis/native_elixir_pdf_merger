@@ -1,6 +1,8 @@
 defmodule NativeElixirPdfUtilities.Compare.Text do
   @moduledoc false
 
+  alias NativeElixirPdfUtilities.Validators.PdfValidator
+
   # Keep the quadratic edit search local even when both documents are unrelated.
   @edit_window 128
 
@@ -97,12 +99,16 @@ defmodule NativeElixirPdfUtilities.Compare.Text do
   end
 
   defp edits(left, right) do
+    # Each recursive window scans both streams, including any shared ends.
+    count = length(left) + length(right)
+    PdfValidator.charge_reader_budget(:max_work, count)
     prefix = common_length(left, right, 0)
     a = left |> Enum.drop(prefix) |> Enum.reverse()
     b = right |> Enum.drop(prefix) |> Enum.reverse()
     suffix = common_length(a, b, 0)
     a = a |> Enum.drop(suffix) |> Enum.reverse()
     b = b |> Enum.drop(suffix) |> Enum.reverse()
+    remaining = count - 2 * (prefix + suffix)
 
     middle =
       cond do
@@ -112,10 +118,13 @@ defmodule NativeElixirPdfUtilities.Compare.Text do
         b == [] ->
           [del: length(a)]
 
-        length(a) + length(b) <= @edit_window ->
+        remaining <= @edit_window ->
+          # Myers can explore a quadratic frontier, but only in the trimmed window.
+          PdfValidator.charge_reader_budget(:max_work, remaining * remaining)
           Enum.map(List.myers_difference(a, b), fn {op, keys} -> {op, length(keys)} end)
 
         true ->
+          PdfValidator.charge_reader_budget(:max_work, remaining)
           {i, j} = split_point(a, b)
           {a1, a2} = Enum.split(a, i)
           {b1, b2} = Enum.split(b, j)

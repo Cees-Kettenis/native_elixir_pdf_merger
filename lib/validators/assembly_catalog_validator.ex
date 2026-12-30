@@ -147,9 +147,9 @@ defmodule NativeElixirPdfUtilities.Validators.AssemblyCatalogValidator do
 
     with :ok <- validate_preferences(preferences, target, opts),
          {:ok, tagging} <- TaggedStructureValidator.combine(indexed, owner, target, opts),
-         {:ok, form} <- AssemblyFormValidator.combine(indexed) do
-      destinations = combine_destinations(indexed)
-
+         {:ok, form} <- AssemblyFormValidator.combine(indexed),
+         {:ok, destinations} <-
+           PdfValidator.with_reader_budget(fn -> {:ok, combine_destinations(indexed)} end) do
       {legacy, modern} =
         Enum.split_with(destinations, fn {{kind, _name}, _value} -> kind == :name end)
 
@@ -604,7 +604,9 @@ defmodule NativeElixirPdfUtilities.Validators.AssemblyCatalogValidator do
   end
 
   defp unique_destination(kind, name, suffix, combined, reserved) do
-    key = {kind, name <> "~" <> Integer.to_string(suffix)}
+    digits = Integer.to_string(suffix)
+    PdfValidator.charge_reader_budget(:max_work, byte_size(name) + 1 + byte_size(digits))
+    key = {kind, name <> "~" <> digits}
 
     if Map.has_key?(combined, key) or Map.has_key?(reserved, key),
       do: unique_destination(kind, name, suffix + 1, combined, reserved),

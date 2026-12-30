@@ -2,6 +2,8 @@ defmodule NativeElixirPdfUtilities.ComparisonTextTest do
   use ExUnit.Case, async: true
 
   alias NativeElixirPdfUtilities.Compare.Text
+  alias NativeElixirPdfUtilities.TestSupport.ResourceBudget
+  alias NativeElixirPdfUtilities.Validators.PdfValidator
 
   @options %{compare_layout: true, ignore_whitespace: false, position_tolerance: 0.5}
   @content %{@options | compare_layout: false, ignore_whitespace: true}
@@ -142,6 +144,25 @@ defmodule NativeElixirPdfUtilities.ComparisonTextTest do
 
     assert [%{action: :resized}, %{action: :restyled}, %{action: :resized}] =
              Text.changes([old], [new], @one, @options)
+  end
+
+  test "charges the trimmed search window and each recursive phrase scan" do
+    work = fn left, right ->
+      {[%{action: :modified}], cost} =
+        ResourceBudget.measure(:max_work, fn ->
+          PdfValidator.with_reader_budget(fn ->
+            Text.changes([page(1, left)], [page(1, right)], @one, @content)
+          end)
+        end)
+
+      cost
+    end
+
+    old = List.duplicate("a", 64)
+    new = List.duplicate("b", 64)
+    assert work.(old, List.replace_at(old, 32, "b")) == 128 + 2 * 2
+    assert work.(old, new) == 128 + 128 * 128
+    assert work.(old ++ old, new ++ new) == 256 + 256 + 2 * work.(old, new)
   end
 
   test "aligns a long block with insertions between far-apart edits in both directions" do
