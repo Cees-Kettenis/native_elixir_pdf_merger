@@ -596,6 +596,15 @@ defmodule NativeElixirPdfUtilities.Pdf.ReaderCrossReferencesGlobalStateTest do
     assert diagnostic.stage == :limits
   end
 
+  test "comments cannot terminate an indirect xref stream length object" do
+    for source <- ["% endobj\n35", "35% endobj", "% endobj\r% endobj\r\n35 % another endobj"] do
+      assert {:ok, _} = Reader.read(xref_stream_pdf(indirect_length: true, length_source: source))
+    end
+
+    malformed = xref_stream_pdf(indirect_length: true, length_source: "35 % endobj\n1")
+    assert_error(Reader.read(malformed), :invalid_pdf_input, :xref)
+  end
+
   test "rejects unsafe indirect xref stream Length objects" do
     malformed = [
       xref_stream_pdf(indirect_length: true, length_source: "/bad"),

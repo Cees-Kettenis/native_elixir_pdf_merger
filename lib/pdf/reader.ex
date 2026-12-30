@@ -681,7 +681,9 @@ defmodule NativeElixirPdfUtilities.Pdf.Reader do
     PdfValidator.charge_reader_budget(:max_work, byte_size(pdf) - offset)
     tail = binary_part(pdf, offset, byte_size(pdf) - offset)
 
-    case Regex.run(~r/\bendobj\b/, tail, return: :index) do
+    # A candidate is a single integer object. Skip PDF line comments when
+    # bounding it, then let the ordinary object parser verify the whole value.
+    case Regex.run(~r/%[^\r\n]*+(*SKIP)(*F)|\bendobj\b/, tail, return: :index) do
       [{end_offset, end_length}] -> {:ok, offset + end_offset + end_length}
       _ -> :error
     end
