@@ -574,7 +574,8 @@ defmodule NativeElixirPdfUtilities.Validators.SvgPrintGeometryValidator do
   defp shape(node, tag, attrs),
     do: %{node | tag: tag, attributes: attrs, children: []} |> Map.put(:xml_name, tag)
 
-  defp n(value), do: :erlang.float_to_binary(value, [{:decimals, 10}, :compact])
+  # The viewBox can magnify tiny local coordinates into full-size strokes.
+  defp n(value), do: :erlang.float_to_binary(value, [:short])
 
   defp unsupported(source) do
     Diagnostics.error(

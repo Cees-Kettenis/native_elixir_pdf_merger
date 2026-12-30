@@ -57,6 +57,35 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.SvgPrintGeometryTest do
     assert pixels(actual) == pixels(expected)
   end
 
+  test "a tiny viewBox preserves the visible width of an inside stroke" do
+    alias NativeElixirPdfUtilities.Render
+
+    source = """
+    <svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"
+      viewBox="0 0 0.00000000004 0.00000000002">
+      <rect width="0.00000000002" height="0.00000000002" fill="blue" stroke="red"
+        stroke-width="0.000000000004" stroke-alignment="inside"/>
+    </svg>
+    """
+
+    expected = """
+    <rect width="40" height="40" fill="red"/>
+    <rect x="8" y="8" width="24" height="24" fill="blue"/>
+    """
+
+    render = fn svg ->
+      html = ~s|<img src="data:image/svg+xml;base64,#{Base.encode64(svg)}">|
+      opts = [system_font_discovery: false, page_size: {72, 72}, margin: 0]
+      assert {:ok, pdf} = HtmlToPdf.render(html, opts)
+      assert {:ok, image} = Render.page(pdf, 1, dpi: 72, format: :rgba)
+      image.data
+    end
+
+    pixels = render.(source)
+    assert pixels == render.(svg(expected))
+    assert binary_part(pixels, (2 * 72 + 2) * 4, 4) == <<255, 0, 0, 255>>
+  end
+
   test "dash corners and adjusted gaps preserve the hand-calculated segment intervals" do
     actual = """
     <line x1="4" y1="8" x2="28" y2="8" stroke="red" stroke-width="2"
