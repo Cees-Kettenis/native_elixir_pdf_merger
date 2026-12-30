@@ -216,6 +216,8 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
         end
       end)
     end)
+  catch
+    {:render_resource_limit, error} -> error
   end
 
   defp with_writer_measurements(fun) do
@@ -4155,7 +4157,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
     {body, offsets, position} =
       Enum.reduce(objects, {[], [], byte_size(header)}, fn {id, content},
                                                            {pieces, offsets, position} ->
-        WriterValidator.check_output_size(position + IO.iodata_length(content))
+        check_output_size!(position + IO.iodata_length(content))
         WriterValidator.reserve_output_containers(content)
 
         object = "#{id} 0 obj\n#{content}\nendobj\n"
@@ -4187,8 +4189,15 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
       " >>\nstartxref\n#{xref_position}\n%%EOF\n"
     ]
 
-    WriterValidator.check_output_size(IO.iodata_length(output))
+    check_output_size!(IO.iodata_length(output))
     IO.iodata_to_binary(output)
+  end
+
+  defp check_output_size!(bytes) do
+    case WriterValidator.check_output_size(bytes) do
+      :ok -> :ok
+      {:error, _} = error -> throw({:render_resource_limit, error})
+    end
   end
 
   # Preserve structural coordinates and sub-grid paint without PDF exponents.

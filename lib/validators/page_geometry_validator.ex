@@ -89,7 +89,7 @@ defmodule NativeElixirPdfUtilities.Validators.PageGeometryValidator do
 
       margin when is_binary(margin) ->
         margin
-        |> String.trim()
+        |> normalize_css_text()
         |> String.split(~r/\s+/u, trim: true)
         |> normalize_margin_values()
 
@@ -112,6 +112,10 @@ defmodule NativeElixirPdfUtilities.Validators.PageGeometryValidator do
     end
   end
 
+  defp normalize_css_text(value) do
+    if String.valid?(value), do: value |> String.trim() |> String.downcase(), else: ""
+  end
+
   @doc """
   Converts an applicable CSS page-margin value to a renderer margin value.
   """
@@ -119,8 +123,7 @@ defmodule NativeElixirPdfUtilities.Validators.PageGeometryValidator do
   def css_margin_option(value) do
     values =
       value
-      |> String.trim()
-      |> String.downcase()
+      |> normalize_css_text()
       |> String.split(~r/\s+/u, trim: true)
 
     case values do
@@ -149,7 +152,7 @@ defmodule NativeElixirPdfUtilities.Validators.PageGeometryValidator do
   """
   @spec css_page_size_option(String.t()) :: page_size_input() | nil
   def css_page_size_option(value) do
-    normalized = value |> String.trim() |> String.downcase()
+    normalized = normalize_css_text(value)
     tokens = String.split(normalized, ~r/\s+/u, trim: true)
 
     case tokens do
@@ -194,8 +197,7 @@ defmodule NativeElixirPdfUtilities.Validators.PageGeometryValidator do
   defp normalize_css_page_size(page_size) do
     tokens =
       page_size
-      |> String.trim()
-      |> String.downcase()
+      |> normalize_css_text()
       |> String.split(~r/\s+/u, trim: true)
 
     case tokens do
@@ -217,11 +219,11 @@ defmodule NativeElixirPdfUtilities.Validators.PageGeometryValidator do
             oriented_page_size(page_size_name(second), String.to_existing_atom(first))
 
           true ->
-            with {:ok, width} <- css_page_length(first),
-                 {:ok, height} <- css_page_length(second) do
+            with {:ok, width} when width > 0 <- css_absolute_length(first),
+                 {:ok, height} when height > 0 <- css_absolute_length(second) do
               {:ok, {width, height}}
             else
-              :error -> {:error, :invalid_page_size}
+              _ -> {:error, :invalid_page_size}
             end
         end
 
@@ -283,22 +285,13 @@ defmodule NativeElixirPdfUtilities.Validators.PageGeometryValidator do
         HtmlValidator.normalize_geometry_number(value)
 
       value when is_binary(value) ->
-        normalized = value |> String.trim() |> String.downcase()
-
-        case normalized do
+        case normalize_css_text(value) do
           "0" -> {:ok, 0.0}
-          _ -> css_absolute_length(normalized)
+          normalized -> css_absolute_length(normalized)
         end
 
       _ ->
         :error
-    end
-  end
-
-  defp css_page_length(value) do
-    case value do
-      "0" -> :error
-      _ -> css_absolute_length(value)
     end
   end
 
@@ -307,9 +300,9 @@ defmodule NativeElixirPdfUtilities.Validators.PageGeometryValidator do
       [_, number, unit] ->
         number = if String.starts_with?(number, "."), do: "0" <> number, else: number
 
-        with {number, ""} <-
-               HtmlValidator.parse_css_number(number, points_per_unit(String.downcase(unit))) do
-          {:ok, number}
+        case HtmlValidator.parse_css_number(number, points_per_unit(String.downcase(unit))) do
+          {number, ""} -> {:ok, number}
+          _ -> :error
         end
 
       _ ->

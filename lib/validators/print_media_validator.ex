@@ -8,6 +8,7 @@ defmodule NativeElixirPdfUtilities.Validators.PrintMediaValidator do
 
   alias NativeElixirPdfUtilities.Diagnostics
   alias NativeElixirPdfUtilities.HtmlToPdf.PageGeometry
+  alias NativeElixirPdfUtilities.Limits
   alias NativeElixirPdfUtilities.Validators.HtmlValidator
 
   @forward_range ~r/\A(width|height|inline-size|block-size|resolution|aspect-ratio|color|color-index|monochrome)\s*(<=|>=|<|>|=)\s*(.+)\z/s
@@ -54,27 +55,30 @@ defmodule NativeElixirPdfUtilities.Validators.PrintMediaValidator do
     dimensions =
       if is_tuple(viewport) and tuple_size(viewport) == 2, do: Tuple.to_list(viewport), else: []
 
-    for value <- [density | dimensions], is_number(value) and value > 0 do
-      HtmlValidator.check_render_resource(:max_numeric_magnitude, value, :options)
-    end
+    values = [density | dimensions]
+    maximum = Limits.get(:max_numeric_magnitude)
 
-    valid_viewport? =
-      case viewport do
-        nil -> true
-        {width, height} -> positive_number?(width) and positive_number?(height)
-        _ -> false
-      end
+    cond do
+      Enum.any?(values, &(is_number(&1) and &1 > maximum)) ->
+        Diagnostics.error(
+          :options,
+          :resource_limit_exceeded,
+          "print options exceed max_numeric_magnitude (configured limit #{maximum})",
+          module: __MODULE__,
+          source: "print_viewport/image_selection_density"
+        )
 
-    if valid_viewport? and positive_number?(density) do
-      :ok
-    else
-      Diagnostics.error(
-        :options,
-        :invalid_options,
-        "print_viewport must be a positive {width, height} in CSS pixels and image_selection_density must be positive",
-        module: __MODULE__,
-        source: "print_viewport/image_selection_density"
-      )
+      (is_nil(viewport) or dimensions != []) and Enum.all?(values, &(is_number(&1) and &1 > 0)) ->
+        :ok
+
+      true ->
+        Diagnostics.error(
+          :options,
+          :invalid_options,
+          "print_viewport must be a positive {width, height} in CSS pixels and image_selection_density must be positive",
+          module: __MODULE__,
+          source: "print_viewport/image_selection_density"
+        )
     end
   end
 
@@ -171,6 +175,8 @@ defmodule NativeElixirPdfUtilities.Validators.PrintMediaValidator do
          source_font_options: Keyword.take(opts, [:default_font, :fonts, :system_font_discovery])
        }}
     end
+  catch
+    {:render_resource_limit, error} -> error
   end
 
   alias NativeElixirPdfUtilities.Validators.{
@@ -607,13 +613,6 @@ defmodule NativeElixirPdfUtilities.Validators.PrintMediaValidator do
 
       _ ->
         :error
-    end
-  end
-
-  defp positive_number?(value) do
-    case HtmlValidator.normalize_geometry_number(value) do
-      {:ok, value} -> value > 0
-      _ -> false
     end
   end
 

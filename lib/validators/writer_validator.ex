@@ -42,12 +42,18 @@ defmodule NativeElixirPdfUtilities.Validators.WriterValidator do
     end
   end
 
-  @doc "Checks the cumulative PDF size before serializing each object and the complete document."
-  @spec check_output_size(non_neg_integer()) :: :ok
+  @doc "Checks a cumulative PDF byte count against both the input and output limits."
+  @spec check_output_size(term()) :: :ok | {:error, Diagnostics.detailed_error()}
   def check_output_size(bytes) do
-    case PdfValidator.validate_output_size(bytes, :writer, module: __MODULE__) do
-      :ok -> :ok
-      {:error, _} = error -> throw({:render_resource_limit, error})
+    if is_integer(bytes) and bytes >= 0 do
+      PdfValidator.validate_output_size(bytes, :writer, module: __MODULE__)
+    else
+      Diagnostics.error(
+        :writer,
+        :invalid_pdf_input,
+        "PDF byte count must be a nonnegative integer",
+        module: __MODULE__
+      )
     end
   end
 

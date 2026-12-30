@@ -507,6 +507,9 @@ defmodule NativeElixirPdfUtilities.Validators.CssPageValidator do
        |> Keyword.put(:margin, margins)
        |> Keyword.merge(Keyword.take(explicit, [:page_size, :margin]))}
     else
+      {:error, reason} when reason in [:invalid_page_size, :invalid_margin] ->
+        NativeElixirPdfUtilities.Diagnostics.error(:layout, reason, "layout failed: #{reason}")
+
       {:error, _} = error ->
         error
 
@@ -543,16 +546,18 @@ defmodule NativeElixirPdfUtilities.Validators.CssPageValidator do
           true ->
             tokens = value_tokens(value)
 
+            # Zero is a valid CSS length. The effective page size is checked
+            # after explicit options win, preserving the layout diagnostic.
             case tokens do
               [a] ->
                 with {:ok, a} <- page_length(a, 0, style),
-                     true <- a > 0,
+                     true <- a >= 0,
                      do: {:ok, "#{a}pt #{a}pt"}
 
               [a, b] ->
                 with {:ok, a} <- page_length(a, 0, style),
                      {:ok, b} <- page_length(b, 0, style),
-                     true <- a > 0 and b > 0,
+                     true <- a >= 0 and b >= 0,
                      do: {:ok, "#{a}pt #{b}pt"}
 
               _ ->

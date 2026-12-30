@@ -222,7 +222,7 @@ defmodule NativeElixirPdfUtilities.TemplateSourceValidationTest do
   end
 
   test "an authored zero page dimension preserves the renderer's public layout failure" do
-    for size <- ["0pt 100pt", "100pt 0pt"] do
+    for size <- ["0pt 100pt", "100pt 0pt", "0pt"] do
       assert {:error, {:invalid_page_size, diagnostic}} =
                HtmlToPdf.render("<style>@page{size:#{size}}</style><p>Actual</p>",
                  system_font_discovery: false
@@ -233,6 +233,12 @@ defmodule NativeElixirPdfUtilities.TemplateSourceValidationTest do
       assert diagnostic.module == HtmlToPdf
       assert diagnostic.operation == :render
       assert diagnostic.message == "layout failed: invalid_page_size"
+
+      assert {:ok, "%PDF-" <> _} =
+               HtmlToPdf.render("<style>@page{size:#{size}}</style><p>Actual</p>",
+                 system_font_discovery: false,
+                 page_size: :letter
+               )
     end
   end
 

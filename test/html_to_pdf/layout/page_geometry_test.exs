@@ -1,7 +1,55 @@
 defmodule NativeElixirPdfUtilities.HtmlToPdf.PageGeometryTest do
   use ExUnit.Case, async: true
 
+  alias NativeElixirPdfUtilities.HtmlToPdf
   alias NativeElixirPdfUtilities.HtmlToPdf.PageGeometry
+
+  @tag :tmp_dir
+  test "invalid geometry returns typed errors and preserves the previous PDF", %{tmp_dir: dir} do
+    input = Path.join(dir, "input.html")
+    output = Path.join(dir, "output.pdf")
+    html = "<p>Page</p>"
+    File.write!(input, html)
+
+    assert :ok = HtmlToPdf.render_file(input, output, page_size: "2in 192px", margin: "0pt")
+    assert "%PDF-" <> _ = original = File.read!(output)
+
+    for {option, reason, normalize, values} <- [
+          {:page_size, :invalid_page_size, &PageGeometry.normalize_page_size/1,
+           [
+             "0pt 10pt",
+             "10mm +0.0px",
+             "-1in 5in",
+             "1.pt 2in",
+             {10, -1},
+             <<255>>,
+             "10pt 2in" <> <<255>>
+           ]},
+          {:margin, :invalid_margin, &PageGeometry.normalize_margins/1,
+           [<<255>>, "1pt " <> <<255>>, %{left: <<255>>}, %{top: "1.pt"}, %{right: "-1px"}]}
+        ],
+        value <- values do
+      assert {:error, ^reason} = normalize.(value)
+      opts = [{option, value}]
+
+      assert {:error,
+              {^reason, %{stage: :layout, reason: ^reason, operation: :render, message: message}}} =
+               HtmlToPdf.render(html, opts)
+
+      assert message =~ "layout failed"
+
+      assert {:error,
+              {^reason,
+               %{stage: :layout, reason: ^reason, operation: :render_file, source: ^input}}} =
+               HtmlToPdf.render_file(input, output, opts)
+
+      assert File.read!(output) == original
+    end
+
+    assert {:ok, %{left: +0.0}} = PageGeometry.normalize_margins(%{left: "0px"})
+    assert :ok = HtmlToPdf.render_file(input, output, page_size: "letter", margin: %{left: "0px"})
+    assert File.read!(output) != original
+  end
 
   test "nonpainting flow markers retain line height for pagination" do
     marker = %{type: :flow_marker, x: 10, y: 20, width: 0, height: 12}
@@ -173,6 +221,9 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PageGeometryTest do
   end
 
   test "converts only directly resolvable CSS geometry options" do
+    assert PageGeometry.css_page_size_option(<<255>>) == nil
+    assert PageGeometry.css_page_size_option("0px 5in") == nil
+    assert PageGeometry.css_margin_option(<<255>>) == nil
     assert PageGeometry.css_margin_option("0") == 0.0
     assert PageGeometry.css_margin_option("10PX") == "10px"
 
