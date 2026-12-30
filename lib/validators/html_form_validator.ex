@@ -216,11 +216,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
           Enum.reduce(controls, %{}, fn item, buttons ->
             submit =
               (item.tag == "input" and item.input_type in ["submit", "image"]) or
-                (item.tag == "button" and
-                   String.downcase(Map.get(item.attributes, "type", "submit"), :ascii) not in [
-                     "reset",
-                     "button"
-                   ])
+                (item.tag == "button" and item.submit_button)
 
             if submit and item.owner != nil,
               do: Map.put_new(buttons, {item.scope, item.owner}, item.ref),
@@ -1416,6 +1412,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
 
   defp collect_initial_metadata(
          nodes,
+         parent \\ nil,
          form_owner \\ nil,
          label_ref \\ nil,
          ancestor_disabled? \\ false,
@@ -1438,6 +1435,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
                Map.has_key?(node.attributes, "id") do
             register_initial_node(
               node,
+              parent,
               form_owner,
               label_ref,
               ancestor_disabled?,
@@ -1476,6 +1474,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
 
               collect_initial_metadata(
                 [child],
+                node,
                 next_owner,
                 next_label,
                 ancestor_disabled? or not exempt?,
@@ -1487,6 +1486,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
           else
             collect_initial_metadata(
               children,
+              node,
               next_owner,
               next_label,
               ancestor_disabled?,
@@ -1506,6 +1506,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
   # to resolve forward references, label targets and initial radio groups.
   defp register_initial_node(
          node,
+         parent,
          form_owner,
          label_ref,
          ancestor_disabled?,
@@ -1563,6 +1564,9 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
 
       item =
         case {namespace, node.tag} do
+          {:html, "button"} ->
+            Map.put(item, :submit_button, submit_button?(attributes, parent))
+
           {:html, "output"} ->
             Map.put(item, :output_value, HtmlValidator.descendant_text_content(node.children))
 
@@ -1617,6 +1621,15 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlFormValidator do
           else: context
 
       Process.put(@initial_context, context)
+    end
+  end
+
+  # Missing and invalid types are Auto. Only the direct logical parent matters.
+  defp submit_button?(attributes, parent) do
+    case String.downcase(Map.get(attributes, "type", ""), :ascii) do
+      "submit" -> true
+      type when type in ~w(reset button) -> false
+      _ -> not (match?(%{tag: "select"}, parent) and Map.get(parent, :namespace, :html) == :html)
     end
   end
 

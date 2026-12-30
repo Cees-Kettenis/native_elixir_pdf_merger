@@ -19,13 +19,12 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlConstraintValidator do
           readonly = Map.get(state, :readonly, Map.has_key?(item.attributes, "readonly"))
           required = Map.has_key?(item.attributes, "required")
           type = item.input_type
-          button_type = String.downcase(Map.get(item.attributes, "type", "submit"), :ascii)
 
           barred =
             state.disabled or item.in_datalist or item.readonly_present or
               item.tag in ~w(output fieldset) or
               (item.tag == "input" and type in ~w(hidden image reset button)) or
-              (item.tag == "button" and button_type in ~w(reset button))
+              (item.tag == "button" and not item.submit_button)
 
           value_missing =
             cond do

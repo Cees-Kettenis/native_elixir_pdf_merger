@@ -2271,6 +2271,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.RenderingBrowserParityTest do
     preview_font_isolation.html
     preview_shading_range.html
     html_gauge_direction.html
+    html_select_default_buttons.html
     vertical_page_break.html
     css_advanced_print_paint.html
     publishing_pages.html
