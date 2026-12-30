@@ -35,10 +35,7 @@ defmodule NativeElixirPdfUtilities.FormsLimitsTest do
     assert {{:ok, [_]}, read_work} =
              ResourceBudget.measure_operation(:max_work, fn -> Forms.fields(pdf) end)
 
-    :sys.replace_state(FontCache, fn state ->
-      :ets.delete_all_objects(state.table)
-      %{state | sizes: %{}}
-    end)
+    clear_font_cache()
 
     limits = Limits.effective()
     Limits.install(%{limits | max_work: read_work})
@@ -49,6 +46,9 @@ defmodule NativeElixirPdfUtilities.FormsLimitsTest do
   end
 
   test "fitting a text line or list row stops when its first width exceeds the work budget" do
+    # Warm the same faces for measurement and fill. Unrelated entries can
+    # evict a face during measurement and charge a one-off parse to that run.
+    clear_font_cache()
     limits = Limits.effective()
 
     for {html, value, label} <- [{@text_field, "New", "New"}, {@list_box, "Two", "One"}] do
@@ -73,6 +73,7 @@ defmodule NativeElixirPdfUtilities.FormsLimitsTest do
   end
 
   test "source text and list scrollbar layout return field diagnostics at the preparation boundary" do
+    clear_font_cache()
     limits = Limits.effective()
 
     for {html, value, appearance, key} <- [
@@ -106,6 +107,13 @@ defmodule NativeElixirPdfUtilities.FormsLimitsTest do
       assert {:ok, ^filled} = fill.()
       Limits.install(limits)
     end
+  end
+
+  defp clear_font_cache do
+    :sys.replace_state(FontCache, fn state ->
+      :ets.delete_all_objects(state.table)
+      %{state | sizes: %{}}
+    end)
   end
 
   defp assert_fill_limit(fill, limit, stage) do
