@@ -47,8 +47,8 @@ defmodule NativeElixirPdfUtilities.MixProject do
   defp deps do
     [
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
-      {:elixir_font_discovery, "~> 0.2.0"},
-      {:elixir_resvg, "~> 0.51.2"},
+      {:elixir_font_discovery, "~> 0.2.1"},
+      {:elixir_resvg, "~> 0.51.3"},
       {:ex_doc, "~> 0.37", only: :dev, runtime: false}
     ]
   end
