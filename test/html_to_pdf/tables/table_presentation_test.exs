@@ -126,6 +126,25 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.TablePresentationTest do
     assert Enum.all?(groups, &(&1.fill_color == {0, 0, 1}))
   end
 
+  test "automatic table groups keep row heights when another group stretches" do
+    for {body_style, expected} <- [{"", 36.0}, {"height:auto", 36.0}, {"height:48pt", 60.0}] do
+      html = """
+      <table style="width:100pt;border-spacing:0;background:red" cellpadding="0">
+        <thead><tr height="16"><th></th></tr></thead>
+        <tbody style="#{body_style}"><tr height="16"><td></td></tr><tr height="16"><td></td></tr></tbody>
+      </table>
+      """
+
+      assert {:ok, dom} = HtmlParser.parse_detailed(html)
+      assert {:ok, styled} = Style.compute_detailed(dom)
+
+      assert {:ok, %{boxes: [background]}} =
+               Layout.layout(styled, page_size: {240, 240}, margin: 0)
+
+      assert background.height == expected
+    end
+  end
+
   test "group height is a minimum distributed across its rows before table sizing" do
     html =
       "<table style='width:100pt;border-spacing:0;background:red'><tbody height=64><tr height=16><td style='padding:0'></td></tr><tr height=16><td style='padding:0'></td></tr></tbody></table>"

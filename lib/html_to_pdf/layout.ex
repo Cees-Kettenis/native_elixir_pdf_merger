@@ -9868,10 +9868,10 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Layout do
           row_width = Enum.sum(column_widths) + horizontal_spacing * (length(column_widths) + 1)
 
           {group_bounds, _} =
-            grid_rows
-            |> Enum.with_index()
-            |> Enum.reduce({%{}, y - vertical_spacing}, fn {row, index}, {groups, top} ->
-              bottom = top - Enum.at(row_heights, index)
+            Enum.zip_reduce(grid_rows, row_heights, {%{}, y - vertical_spacing}, fn row,
+                                                                                    height,
+                                                                                    {groups, top} ->
+              bottom = top - height
 
               group =
                 Map.get(groups, row.row_group, %{
@@ -10090,8 +10090,12 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Layout do
             )
 
           cell_height =
-            (row_heights |> Enum.slice(index, rowspan) |> Enum.sum()) +
-              vertical_spacing * max(rowspan - 1, 0)
+            if rowspan == 1 do
+              row_height
+            else
+              (row_heights |> Enum.slice(index, rowspan) |> Enum.sum()) +
+                vertical_spacing * (rowspan - 1)
+            end
 
           cell =
             case Map.fetch(cell.style, :_collapsed_border_segments) do
@@ -11585,6 +11589,15 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Layout do
   defp stretch_table_row_group_heights(rows, heights, available_height, vertical_spacing) do
     HtmlValidator.reserve_render_resource(:max_work, length(rows), :layout)
 
+    # Only an explicit group height can stretch the rows beyond their intrinsic heights.
+    if Enum.any?(rows, &match?(%{group_style: %{height: h}} when h not in [nil, :auto], &1)) do
+      distribute_group_heights(rows, heights, available_height, vertical_spacing)
+    else
+      heights
+    end
+  end
+
+  defp distribute_group_heights(rows, heights, available_height, vertical_spacing) do
     adjusted =
       Enum.zip(rows, heights)
       |> Enum.with_index()
