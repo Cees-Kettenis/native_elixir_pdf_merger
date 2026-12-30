@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<style>
+@page { size: 240px 552px; margin: 0; }
+body { margin: 0; padding: 20px; }
+div { height: 32px; line-height: 0; }
+meter, progress, input { width: 200px; height: 24px; vertical-align: top; margin: 0; }
+input { color: #884422; }
+</style>
+</head>
+<body dir="rtl">
+<div><meter value="0"></meter></div>
+<div><progress value="0"></progress></div>
+<div><input type="range" value="0"></div>
+<div><meter value=".25"></meter></div>
+<div><progress value=".25"></progress></div>
+<div><input type="range" value="25" list="marks"></div>
+<div><meter value=".5"></meter></div>
+<div><progress value=".5"></progress></div>
+<div><input type="range" value="50"></div>
+<div><meter value="1"></meter></div>
+<div><progress value="1"></progress></div>
+<div><input type="range" value="100"></div>
+<div><meter dir="ltr" value=".25"></meter></div>
+<div><progress dir="ltr" value=".25"></progress></div>
+<div><input dir="ltr" type="range" value="25" list="marks"></div>
+<div dir="ltr"><input dir="rtl" type="range" min="0" step="20" value="50"></div>
+<datalist id="marks"><option value="20"></option></datalist>
+</body>
+</html>

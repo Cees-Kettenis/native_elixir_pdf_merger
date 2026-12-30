@@ -145,6 +145,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
   Native rectangles retain a relative `:gauge_frame` tuple of left/bottom offsets
   and outer width/height. This frame survives pagination and supplies final-page
   pixel alignment after its state and dimensions pass writer validation.
+  Gauge and range fills start at the right edge when `:direction` is `:rtl`.
 
   Native Range rectangles carry a validator-checked `:range_frame` tuple of
   relative left/bottom offsets, host width/height and thumb left/top offsets.
@@ -1714,15 +1715,21 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
                     []
 
                   fraction ->
-                    extent = box.width * fraction
+                    # Snap the moving edge in physical coordinates. A half-pixel
+                    # tie rounds to the right in either writing direction.
+                    rtl? = Map.get(box, :direction) == :rtl
+                    edge = box.width * if(rtl?, do: 1.0 - fraction, else: fraction)
 
-                    extent =
+                    edge =
                       if Map.get(box, :gauge_quantize_value, false),
-                        do: PageGeometry.snap_css_pixel(extent),
-                        else: extent
+                        do: PageGeometry.snap_css_pixel(edge),
+                        else: edge
+
+                    {x, extent} =
+                      if rtl?, do: {box.x + edge, box.width - edge}, else: {box.x, edge}
 
                     [
-                      "#{format_number(box.x)} #{format_number(box.y)} #{format_number(extent)} #{format_number(box.height)} re W n"
+                      "#{format_number(x)} #{format_number(box.y)} #{format_number(extent)} #{format_number(box.height)} re W n"
                     ]
                 end
               )

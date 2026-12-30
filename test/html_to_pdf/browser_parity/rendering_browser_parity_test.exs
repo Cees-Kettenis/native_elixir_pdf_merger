@@ -2270,6 +2270,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.RenderingBrowserParityTest do
   @dedicated_fixtures ~w(
     preview_font_isolation.html
     preview_shading_range.html
+    html_gauge_direction.html
     vertical_page_break.html
     css_advanced_print_paint.html
     publishing_pages.html

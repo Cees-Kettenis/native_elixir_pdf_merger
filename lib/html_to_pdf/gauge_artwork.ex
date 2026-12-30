@@ -5,7 +5,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.GaugeArtwork do
   The pinned HTML Standard sections 4.10.13, 4.10.14 and 15.5.14-15 define
   state, native dimensions and baseline, leaving platform artwork to the UA.
   This module follows the pinned Linux Chromium print palette and track geometry,
-  including the primitive meter's four-stop gradient. Horizontal LTR rendering
+  including the primitive meter's four-stop gradient. Horizontal rendering
   uses the ordinary CSS box paths for sizing, positioning and pagination.
   Relative frames defer native pixel alignment until the final page is known.
 
@@ -134,6 +134,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.GaugeArtwork do
             fill =
               fill
               |> Map.put(:gauge_fraction, gauge.position)
+              |> Map.put(:direction, Map.get(style, :direction, :ltr))
               |> Map.put(:gauge_quantize_value, native)
 
             fill =

@@ -27,7 +27,9 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.RangeArtwork do
       content_height =
         max(height - border.top - border.bottom - padding.top - padding.bottom, 0.0)
 
-      offset = trunc((content_width - 12.0) * style._range_state.position / 0.75 * 64) / 64 * 0.75
+      direction = Map.get(style, :direction, :ltr)
+      position = physical_position(style._range_state.position, direction)
+      offset = trunc((content_width - 12.0) * position / 0.75 * 64) / 64 * 0.75
       thumb_left = border.left + padding.left + offset
       thumb_top = border.top + padding.top + (content_height - 12.0) / 2
 
@@ -46,12 +48,14 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.RangeArtwork do
         snap_to_css_pixel_grid: false
       }
 
-      fill = %{
-        base
-        | type: HtmlValidator.reserve_layout_box(:rect),
-          role: :range_value,
-          fill_color: accent
-      }
+      fill =
+        %{
+          base
+          | type: HtmlValidator.reserve_layout_box(:rect),
+            role: :range_value,
+            fill_color: accent
+        }
+        |> Map.put(:direction, direction)
 
       border = %{
         base
@@ -84,7 +88,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.RangeArtwork do
             [thumb]
           else
             if base.width > 0 do
-              if thumb_left + 3.0 > 0,
+              if fill_width(width, thumb_left, direction) > 0,
                 do: [base, fill, border, thumb],
                 else: [base, border, thumb]
             else
@@ -96,6 +100,8 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.RangeArtwork do
       ticks =
         if style.appearance == :auto and not Map.get(style, :_html_content_skipped, false) do
           Enum.map(style._range_state.ticks, fn tick ->
+            position = physical_position(tick.position, direction)
+
             %{
               base
               | type: HtmlValidator.reserve_layout_box(:rect),
@@ -105,7 +111,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.RangeArtwork do
                     x,
                     style.border_widths.left + padding.left,
                     content_width,
-                    tick.position
+                    position
                   ),
                 y: y + height / 2 - 8.25,
                 width: 0.75,
@@ -115,7 +121,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.RangeArtwork do
             }
             |> Map.put(
               :range_tick_frame,
-              {style.border_widths.left + padding.left, content_width, tick.position}
+              {style.border_widths.left + padding.left, content_width, position}
             )
           end)
         else
@@ -184,16 +190,28 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.RangeArtwork do
         if role == :range_value do
           # The value extent is an internal paint clip, independent of the
           # validated overflow clip attached by layout or a containing viewport.
+          direction = Map.get(box, :direction, :ltr)
+          extent = max(fill_width(width, thumb_left, direction), 0.0)
+
           Map.put(box, :range_fill_clip, %{
-            x: left,
+            x: if(direction == :rtl, do: right - extent, else: left),
             y: track_y,
-            width: max(thumb_left + 3.0, 0.0),
+            width: extent,
             height: track_height
           })
         else
           box
         end
     end
+  end
+
+  defp physical_position(position, direction) do
+    if direction == :rtl, do: 1.0 - position, else: position
+  end
+
+  # Extend the fill 3pt under the 12pt thumb from the inline start edge.
+  defp fill_width(width, thumb_left, direction) do
+    if direction == :rtl, do: width - (thumb_left + 12.0) + 3.0, else: thumb_left + 3.0
   end
 
   # ThemePainter stores the side margin in an integer, floors the track size,
