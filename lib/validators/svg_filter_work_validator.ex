@@ -2,8 +2,20 @@ defmodule NativeElixirPdfUtilities.Validators.SvgFilterWorkValidator do
   @moduledoc false
 
   alias NativeElixirPdfUtilities.{Diagnostics, Limits}
-  alias NativeElixirPdfUtilities.HtmlToPdf.{CssParser, SvgViewport}
-  alias NativeElixirPdfUtilities.Validators.{HtmlValidator, SvgSceneValidator, SvgStyleValidator}
+
+  alias NativeElixirPdfUtilities.HtmlToPdf.{
+    CssParser,
+    PathGeometry,
+    SvgViewport
+  }
+
+  alias NativeElixirPdfUtilities.Validators.{
+    HtmlValidator,
+    RenderWorkValidator,
+    SvgPathValidator,
+    SvgSceneValidator,
+    SvgStyleValidator
+  }
 
   # Resvg 0.51 clips isolated layers to five canvas widths and heights.
   # This is a backend invariant, not a configurable resource ceiling.
@@ -42,6 +54,133 @@ defmodule NativeElixirPdfUtilities.Validators.SvgFilterWorkValidator do
       :ok ->
         :ok
     end
+  end
+
+  @doc "Reserves expanded drawing and linear filter passes on the actual conversion targets."
+  @spec reserve_paint(map(), non_neg_integer(), keyword() | nil) :: :ok
+  def reserve_paint(work, pixels, dimensions) do
+    # A nested document can be placed at different scales. Its aggregate pixel
+    # target already includes all parent uses, isolated layers and pattern tiles.
+    scale =
+      if dimensions != nil and
+           Enum.all?(work.nodes, fn node ->
+             (node.index == 1 or node.tag not in ~w(svg symbol pattern marker style)) and
+               not Map.has_key?(node.attributes, "style") and
+               Map.get(node.attributes, "stroke", "none") == "none"
+           end),
+         do: world_scale(work.root, work.nodes, dimensions[:width], dimensions[:height]),
+         else: :unknown
+
+    # Simple fragment references are already included in graph placements.
+    # CSS or implicit bindings can attach a filter to every expanded element.
+    filter_uses =
+      if Enum.any?(
+           work.nodes,
+           &(String.starts_with?(&1.tag, "fe") and &1.tag not in @neighborhood)
+         ) do
+        nodes = Enum.map(SvgSceneValidator.tree_nodes(work.root), &elem(&1, 0))
+        {css, implicit?, repetitions} = filter_profile(nodes)
+
+        if css.attachments? or css.unknown? or implicit? or repetitions > 1,
+          do: work.expansion * repetitions,
+          else: 0
+      else
+        0
+      end
+
+    Enum.each(work.nodes, fn node ->
+      placements = Map.fetch!(work.placements, node.index)
+
+      count =
+        if String.starts_with?(node.tag, "fe"), do: max(placements, filter_uses), else: placements
+
+      cost =
+        case node.tag do
+          shape when shape in ~w(rect circle ellipse path) and is_number(scale) ->
+            shape_pixels(node, dimensions, scale)
+
+          shape when shape in ~w(rect circle ellipse line polyline polygon path image) ->
+            pixels
+
+          # Blur and shadow use separable passes rather than a 2-D kernel.
+          "feGaussianBlur" ->
+            2 * pixels
+
+          "feDropShadow" ->
+            3 * pixels
+
+          "feTurbulence" ->
+            {octaves, ""} =
+              Map.get(node.attributes, "numOctaves", "1")
+              |> HtmlValidator.trim_ascii_whitespace()
+              |> HtmlValidator.parse_css_number()
+
+            max(1, ceil(octaves)) * pixels
+
+          # Neighborhood kernels have their own region and radius accounting.
+          tag when tag in @neighborhood ->
+            0
+
+          "fe" <> _ ->
+            pixels
+
+          _ ->
+            Map.fetch!(work.glyphs, node.index) * pixels
+        end
+
+      if cost > 0,
+        do: HtmlValidator.reserve_render_resource(:max_raster_work, cost * count, :limits)
+    end)
+  catch
+    {:render_resource_limit, {:error, {reason, diagnostic}}} ->
+      error = Diagnostics.with_context(diagnostic, operation: :prepare, source: "SVG")
+      throw({:render_resource_limit, {:error, {reason, error}}})
+  end
+
+  defp shape_pixels(node, dimensions, scale) do
+    width = dimensions[:width]
+    height = dimensions[:height]
+
+    extent =
+      case node.tag do
+        "path" ->
+          with {:ok, [_ | _] = operations} <-
+                 SvgPathValidator.prepare(Map.get(node.attributes, "d", "")) do
+            {left, top, right, bottom} =
+              operations |> PathGeometry.commands() |> RenderWorkValidator.bounds()
+
+            {right - left, bottom - top}
+          else
+            _ -> :unknown
+          end
+
+        tag ->
+          {x, y, factor} =
+            case tag do
+              "rect" -> {"width", "height", 1}
+              "circle" -> {"r", "r", 2}
+              "ellipse" -> {"rx", "ry", 2}
+            end
+
+          with {:ok, {:user, w}} <- SvgStyleValidator.length(Map.get(node.attributes, x)),
+               {:ok, {:user, h}} <- SvgStyleValidator.length(Map.get(node.attributes, y)) do
+            {factor * w, factor * h}
+          else
+            _ -> :unknown
+          end
+      end
+
+    case extent do
+      :unknown ->
+        width * height
+
+      {w, h} ->
+        # Account for subpixel edges. A rotation can mix both source axes.
+        size = ceil((w + h) * scale) + 2
+        min(width, size) * min(height, size)
+    end
+  rescue
+    ArithmeticError -> dimensions[:width] * dimensions[:height]
   end
 
   defp reserve_document(root, canvas, work, multiplicity, nested?) do
@@ -86,13 +225,7 @@ defmodule NativeElixirPdfUtilities.Validators.SvgFilterWorkValidator do
     end
   end
 
-  defp reserve_filters(root, nodes, {width, height}, work, multiplicity, nested?) do
-    inherited? =
-      Enum.any?(nodes, fn node ->
-        node.tag == "filter" and
-          Enum.any?(Map.keys(node.attributes), &(&1 in ~w(href xlink:href)))
-      end)
-
+  defp filter_profile(nodes) do
     styles =
       Enum.flat_map(nodes, fn node ->
         inline =
@@ -123,6 +256,18 @@ defmodule NativeElixirPdfUtilities.Validators.SvgFilterWorkValidator do
           max(maximum, length(:binary.matches(Map.get(node.attributes, "filter", ""), "(")))
         end)
       )
+
+    {css, implicit_attachments?, repetitions}
+  end
+
+  defp reserve_filters(root, nodes, {width, height}, work, multiplicity, nested?) do
+    inherited? =
+      Enum.any?(nodes, fn node ->
+        node.tag == "filter" and
+          Enum.any?(Map.keys(node.attributes), &(&1 in ~w(href xlink:href)))
+      end)
+
+    {css, implicit_attachments?, repetitions} = filter_profile(nodes)
 
     scale =
       if nested? or inherited? or css.geometry? or

@@ -339,6 +339,8 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.SvgConverterSourcePreparationGlobal
     end
 
     assert second.max_raster_pixels - first.max_raster_pixels == 2 * 8 * 8
+    assert second.max_raster_work - first.max_raster_work == 3 * 8 * 8
+    assert third.max_raster_work - second.max_raster_work == 3 * 8 * 8
 
     assert second.max_decoded_bytes - first.max_decoded_bytes ==
              2 * 8 * 8 * 4 + byte_size("M0 0h2v2z")
@@ -455,9 +457,12 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.SvgConverterSourcePreparationGlobal
                assert {:ok, <<137, "PNG", _::binary>> = png} =
                         SvgRasterizer.rasterize(source, [], budget, [], context)
 
+               work = ResourceBudgetValidator.snapshot().max_raster_work
+               assert work > 0
                cold = ResourceBudgetValidator.snapshot().max_raster_pixels
                assert {:ok, ^png} = SvgRasterizer.rasterize(source, [], budget, [], context)
                warm = ResourceBudgetValidator.snapshot().max_raster_pixels
+               assert ResourceBudgetValidator.snapshot().max_raster_work == work
                assert cold - before - (warm - cold) == 8 * 8
              end)
   end

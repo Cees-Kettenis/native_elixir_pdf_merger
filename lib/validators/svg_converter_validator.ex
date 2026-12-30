@@ -91,7 +91,6 @@ defmodule NativeElixirPdfUtilities.Validators.SvgConverterValidator do
                Keyword.put(options, :scale, scale)
              ),
            :ok <- SvgParserWorkValidator.validate(source),
-           :ok <- SvgFilterWorkValidator.reserve(work_root, dimensions, summary.filter_work),
            :ok <-
              HtmlValidator.reserve_render_resource(
                :max_raster_pixels,
@@ -126,13 +125,15 @@ defmodule NativeElixirPdfUtilities.Validators.SvgConverterValidator do
         }
 
         consume.(request, fn ->
-          reserve_nested_work(
-            %{summary.filter_work | root: work_root},
-            1,
-            dimensions[:width] * dimensions[:height],
-            budget,
-            dimensions
-          )
+          with :ok <- SvgFilterWorkValidator.reserve(work_root, dimensions, summary.filter_work) do
+            reserve_nested_work(
+              %{summary.filter_work | root: work_root},
+              1,
+              dimensions[:width] * dimensions[:height],
+              budget,
+              dimensions
+            )
+          end
         end)
       end
     end)
@@ -354,6 +355,9 @@ defmodule NativeElixirPdfUtilities.Validators.SvgConverterValidator do
           root: normalized,
           images?: summary.images > 0,
           expansion: summary.expanded_work,
+          nodes: summary.source_nodes,
+          placements: summary.expansion_counts,
+          glyphs: summary.text_costs,
           counts:
             Map.new(summary.ids, fn {id, index} ->
               {id, Map.fetch!(summary.expansion_counts, index)}
@@ -368,6 +372,8 @@ defmodule NativeElixirPdfUtilities.Validators.SvgConverterValidator do
   # permission checks, font selection and the first document admission still
   # run once per source, with their original budgets.
   defp reserve_nested_work(work, parents, parent_pixels, budget, dimensions) do
+    if budget != nil, do: SvgFilterWorkValidator.reserve_paint(work, parent_pixels, dimensions)
+
     if work.images? do
       nodes = SvgSceneValidator.tree_nodes(work.root)
 

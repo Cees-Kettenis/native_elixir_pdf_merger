@@ -47,6 +47,111 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.SvgFilterWorkLimitsGlobalStateTest 
     :ok
   end
 
+  test "repeated SVG paints and filters share one conversion allowance" do
+    shape = "<rect id='r' width='8' height='8'/>"
+    draw = fn content -> "<svg width='8' height='8'>#{content}</svg>" end
+    limits = Limits.effective()
+    Limits.install(%{limits | max_raster_work: 8 * 8})
+
+    assert {:ok, _} = SvgRasterizer.rasterize(draw.(shape), [], nil)
+
+    for extra <- [
+          "<use href='#r'/>",
+          "<circle r='4'/>",
+          "<ellipse rx='4' ry='4'/>",
+          "<path d='M0 0H8V8Z'/>",
+          "<line x2='8' stroke='blue'/>"
+        ] do
+      assert {:error, {:resource_limit_exceeded, diagnostic}} =
+               SvgRasterizer.rasterize(draw.(shape <> extra), [], nil)
+
+      assert diagnostic.stage == :limits and diagnostic.source == "SVG"
+      assert diagnostic.operation == :prepare
+      assert diagnostic.message =~ "max_raster_work"
+    end
+
+    for filter <- [
+          "<feGaussianBlur stdDeviation='1'/>",
+          "<feDropShadow stdDeviation='1'/>",
+          "<feColorMatrix/>",
+          "<feTurbulence numOctaves='2'/>"
+        ] do
+      Limits.install(%{limits | max_raster_work: 8 * 8 * 7})
+      assert {:ok, _} = SvgConverterValidator.prepare(svg(filter), [], nil, [], %{mode: :image})
+
+      assert {:error, {:resource_limit_exceeded, diagnostic}} =
+               SvgConverterValidator.prepare(svg(String.duplicate(filter, 8)), [], nil, [], %{
+                 mode: :image
+               })
+
+      assert diagnostic.message =~ "max_raster_work"
+    end
+  end
+
+  test "implicit and CSS filter attachments cover repeated linear passes" do
+    source = svg("<feGaussianBlur stdDeviation='1'/>")
+    Limits.install(%{Limits.effective() | max_raster_work: 8 * 8 * 5})
+    assert {:ok, _} = SvgConverterValidator.prepare(source, [], nil, [], %{mode: :image})
+
+    for attribute <- ["style='filter:url(#f)'", "filter='url(#f) url(#f)'"] do
+      implicit = String.replace(source, "filter='url(#f)'", attribute)
+
+      assert {:error, {:resource_limit_exceeded, _}} =
+               SvgConverterValidator.prepare(implicit, [], nil, [], %{mode: :image})
+    end
+  end
+
+  test "unknown and numerically extreme drawing extents fall back to the canvas" do
+    Limits.install(%{Limits.effective() | max_raster_work: 63, max_numeric_magnitude: 1.0e307})
+
+    for paint <- [
+          "<path/>",
+          "<rect width='100%' height='100%'/>",
+          "<circle r='1e307' transform='scale(3)'/>",
+          "<circle r='1e307' transform='scale(10)'/>"
+        ] do
+      source = "<svg width='8' height='8'>#{paint}</svg>"
+
+      assert {:error, {:resource_limit_exceeded, diagnostic}} =
+               SvgConverterValidator.prepare(source, [], nil, [], %{mode: :image})
+
+      assert diagnostic.message =~ "max_raster_work"
+    end
+  end
+
+  test "small artwork on large canvases stays within budget while magnification is counted" do
+    Limits.install(%{Limits.effective() | max_raster_work: 16_000_000})
+    paths = String.duplicate("<path d='M0 0h4v4z'/>", 64)
+    source = "<svg width='4000' height='4000'>#{paths}</svg>"
+    assert {:ok, _} = SvgConverterValidator.prepare(source, [], nil, [], %{mode: :image})
+
+    enlarged = String.replace(source, "<svg ", "<svg viewBox='0 0 4 4' ")
+
+    assert {:error, {:resource_limit_exceeded, _}} =
+             SvgConverterValidator.prepare(enlarged, [], nil, [], %{mode: :image})
+  end
+
+  test "CSS effect groups charge each overlapping paint before conversion" do
+    Limits.install(%{Limits.effective() | max_raster_work: 20_000})
+
+    paint =
+      "<div style='position:absolute;top:0;left:0;width:20px;height:20px;background:red'></div>"
+
+    render = fn n ->
+      HtmlToPdf.render(
+        "<div style='position:relative;width:20px;height:20px;filter:brightness(.8)'>#{String.duplicate(paint, n)}</div>",
+        system_font_discovery: false,
+        page_size: {120, 120},
+        margin: 3
+      )
+    end
+
+    assert {:ok, pdf} = render.(1)
+    assert pdf =~ "/Subtype /Image"
+    assert {:error, {:resource_limit_exceeded, diagnostic}} = render.(8)
+    assert diagnostic.message =~ "max_raster_work"
+  end
+
   test "the original small-source, large-radius trigger is rejected without native execution" do
     for radius <- ["512", "1e10", "1e300", "512+512"] do
       source = svg("<feMorphology radius='#{radius}'/>", 512)

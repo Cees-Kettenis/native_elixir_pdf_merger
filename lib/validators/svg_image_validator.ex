@@ -18,41 +18,46 @@ defmodule NativeElixirPdfUtilities.Validators.SvgImageValidator do
     SvgViewportValidator
   }
 
-  @doc "Prepares an image and retains its approved bytes for its eventual CSS viewport."
-  @spec prepare_viewport_source(term(), term(), term(), term(), term()) ::
-          {:ok, map(), map() | nil} | {:error, {atom(), map()}}
-  def prepare_viewport_source(source, options, budget, fonts, font_options) do
-    with {:ok, request} <-
-           SvgConverterValidator.prepare(
-             source,
-             options,
-             budget,
-             fonts,
-             %{mode: :image},
-             font_options
-           ) do
-      descriptor =
-        case ResourceContext.current() do
-          nil ->
-            nil
+  @typep converter :: (map(), (-> :ok | {:error, term()}) ->
+                         {:ok, binary() | map()} | {:error, term()})
 
-          context ->
-            id = make_ref()
+  @doc "Admits an image conversion and retains its approved bytes for the eventual CSS viewport."
+  @spec with_viewport_source(term(), term(), term(), term(), term(), converter()) ::
+          {:ok, binary() | map(), map() | nil, pos_integer()} | {:error, {atom(), map()}}
+  def with_viewport_source(source, options, budget, fonts, font_options, convert) do
+    SvgConverterValidator.with_conversion(
+      source,
+      options,
+      budget,
+      fonts,
+      %{mode: :image},
+      font_options,
+      fn request, admit ->
+        with {:ok, image} <- convert.(request, admit) do
+          descriptor =
+            case ResourceContext.current() do
+              nil ->
+                nil
 
-            RenderCache.fetch(context.scope, {__MODULE__, context.document_id, id}, fn ->
-              %{
-                source: source,
-                fonts: Enum.map(request.fonts, &%{data: &1}),
-                budget: budget,
-                view_box?: request.view_box?
-              }
-            end)
+              context ->
+                id = make_ref()
 
-            %{id: id, context: context}
+                RenderCache.fetch(context.scope, {__MODULE__, context.document_id, id}, fn ->
+                  %{
+                    source: source,
+                    fonts: Enum.map(request.fonts, &%{data: &1}),
+                    budget: budget,
+                    view_box?: request.view_box?
+                  }
+                end)
+
+                %{id: id, context: context}
+            end
+
+          {:ok, image, descriptor, request.scale}
         end
-
-      {:ok, request, descriptor}
-    end
+      end
+    )
   end
 
   @doc "Resolves an issued image viewport without accepting substituted source or font bytes."

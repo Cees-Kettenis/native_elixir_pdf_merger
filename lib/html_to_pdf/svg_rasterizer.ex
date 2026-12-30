@@ -76,11 +76,14 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.SvgRasterizer do
   @spec rasterize_image_with_scale(term(), term(), term(), term(), term(), :png | :decoded) ::
           {:ok, binary() | map(), map() | nil, pos_integer()} | {:error, {atom(), map()}}
   def rasterize_image_with_scale(svg, options, budget, fonts, font_options, format \\ :png) do
-    with {:ok, request, descriptor} <-
-           SvgImageValidator.prepare_viewport_source(svg, options, budget, fonts, font_options),
-         {:ok, image} <- convert_prepared(request, format) do
-      {:ok, image, descriptor, request.scale}
-    end
+    SvgImageValidator.with_viewport_source(
+      svg,
+      options,
+      budget,
+      fonts,
+      font_options,
+      &convert_prepared(&1, format, &2)
+    )
   end
 
   @doc "Renders an issued SVG image at its final CSS dimensions, sharing decoded viewport results."
@@ -150,7 +153,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.SvgRasterizer do
     end
   end
 
-  defp convert_prepared(request, format, admit \\ fn -> :ok end) do
+  defp convert_prepared(request, format, admit) do
     # A caller requesting encoded PNG bytes cannot reuse cached color planes.
     request = Map.put(request, :format, format)
     render = fn -> with :ok <- admit.(), do: convert(request) end

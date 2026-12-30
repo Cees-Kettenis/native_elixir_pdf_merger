@@ -60,7 +60,7 @@ worker stops its font-cache loader without blocking unrelated misses.
 | `max_decoded_bytes` | 100,000,000 | Decoded streams, images, fonts, maps, CSS substitutions and metadata |
 | `max_entries` | 1,000,000 | Values, tokens, nodes, glyphs, fields, layout entries and temporary cache entries |
 | `max_depth` | 1,000 | Document, CSS, font, reference, drawing and PDF revision depth |
-| `max_work` | 1,000,000,000 | Counted processing steps, including scans, lookups, substitutions, reference visits and layout searches |
+| `max_work` | 1,000,000,000 | Counted processing steps, including scans, lookups, substitutions, reference visits, text comparisons and layout searches |
 | `max_pages` | 10,000 | Input, generated and assembled pages |
 | `max_numeric_magnitude` | 4,294,967,295 | Absolute numeric operands and derived coordinates |
 | `max_numeric_token_bytes` | 1,024 | Bytes per numeric token, including digits in CMap counts and character IDs |
@@ -95,7 +95,7 @@ and fixed format limits also apply, including the 65,535 PDF CID maximum,
 | --- | ---: | --- |
 | `max_raster_dimension` | 8,192 | Raster width or height |
 | `max_raster_pixels` | 134,217,728 | Pixels and estimated intermediate surfaces |
-| `max_raster_work` | 250,000,000,000 | Estimated pixel-neighborhood visits for SVG filters and canvas work for PDF previews |
+| `max_raster_work` | 250,000,000,000 | Estimated pixel work for PDF previews, SVG drawing, filters and CSS effects |
 | `svg_raster_scale` | 2 | Raster samples per CSS output unit |
 | `clip_curve_precision` | 1,024 | Reciprocal of the maximum curve-to-chord deviation in PDF points |
 | `font_color_sweep_segments` | 2,048 | Segments used to approximate color glyph sweep gradients |
@@ -107,12 +107,14 @@ repeated conversion. Direct RGB output reserves four decoded bytes per
 pixel even when the image is opaque. The SVG renderer accepts at most 32,768 pixels
 per axis and a parser depth of 1,024, even if you raise the shared limits.
 
-[PDF previews](pdf-rendering.md) share raster pixels and output bytes across a
-selection. Nested clips and Form XObjects also check the estimated peak
-number of live canvas pixels and working bytes. A contact sheet uses one
-output canvas. Embedded scans still need decoding at their source dimensions.
-Resampled images and small glyph masks also count toward the raster and
-decoded byte budgets.
+[PDF previews](pdf-rendering.md) share raster work, pixels and output bytes
+across a selection. Each output canvas counts once, including a contact sheet.
+Repeated fills, strokes, images, shadings and glyphs count each time they
+paint, even when they cover the same pixels. Estimates use transformed bounds
+and can include pixels discarded by a later clip. Nested clips and Form
+XObjects also check peak live pixels and working bytes. Embedded scans need
+decoding at their source dimensions. Resampled images and small glyph masks
+also count toward the raster and decoded byte budgets.
 
 SVG transforms, filters and embedded content count in the estimates.
 Patterns, markers, masks and filter images can produce intermediate regions
