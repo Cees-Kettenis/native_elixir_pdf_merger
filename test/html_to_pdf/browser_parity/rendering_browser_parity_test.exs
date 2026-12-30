@@ -2273,6 +2273,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.RenderingBrowserParityTest do
     html_gauge_direction.html
     html_select_default_buttons.html
     list_marker_placement.html
+    svg_image_url_query.html
     vertical_page_break.html
     css_advanced_print_paint.html
     publishing_pages.html

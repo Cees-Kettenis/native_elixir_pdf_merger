@@ -7278,8 +7278,9 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Style do
           end
 
         with {:ok, data} <- result,
+             path = URI.parse(src).path || "",
              {:ok, mime} <-
-               NativeElixirPdfUtilities.Validators.MimeValidator.prepare(data, src, nil) do
+               NativeElixirPdfUtilities.Validators.MimeValidator.prepare(data, path, nil) do
           {:ok, data, if(mime == "image/svg+xml", do: :svg, else: nil)}
         end
     end
