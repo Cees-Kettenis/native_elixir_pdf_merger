@@ -22,6 +22,7 @@ The examples use synthetic data and the bundled DejaVu Sans font. System font di
 {:ok, pdf} =
   NativeElixirPdfUtilities.HtmlToPdf.render(
     "<article><h1>Monthly report</h1><p>Revenue increased in May.</p></article>",
+    system_font_discovery: false,
     tagged: true,
     lang: "en",
     pdf_version: 2
@@ -1298,6 +1299,7 @@ html = """
 """
 
 {:ok, pdf} = NativeElixirPdfUtilities.HtmlToPdf.render(html,
+  system_font_discovery: false,
   hyphenation_dictionaries: %{
     "en" => %{
       exceptions: ["hy-phen-ation"],
