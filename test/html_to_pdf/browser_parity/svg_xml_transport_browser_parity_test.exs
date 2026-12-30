@@ -4,6 +4,21 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.SvgXmlTransportBrowserParityTest do
   alias NativeElixirPdfUtilities.TestSupport.{Paths, PdfVisualCompare}
   @moduletag :browser_parity
 
+  # CSS Syntax Level 3 (2021-12-24), §§4.3.2 and 4.3.5. Comments and
+  # strings are inert here. SVG 2 paints the hex color and follows the use href.
+  test "SVG retains colors, CSS literals and explicit fragment references" do
+    fixture = Paths.fixture("html_to_pdf/browser_parity/svg_resource_syntax.html")
+
+    stats =
+      PdfVisualCompare.assert_browser_match!(fixture,
+        svg_reference: :png,
+        max_changed_ratio: 0.01,
+        max_average_delta: 0.01
+      )
+
+    assert stats.page_count == 1
+  end
+
   test "original XML keeps host geometry across image, selected document and multipage composition" do
     fixture = Paths.fixture("html_to_pdf/browser_parity/svg_xml_entry_paths.html")
 

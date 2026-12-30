@@ -110,6 +110,30 @@ defmodule NativeElixirPdfUtilities.SvgValidatorTest do
     assert diagnostic.message =~ "non-scaling strokes"
   end
 
+  test "SVG comments and font names can mention resources while internal paint still renders" do
+    source = """
+    <svg xmlns="http://www.w3.org/2000/svg" width="1" height="1">
+      <style>/* url(example.png) */ /* @import */ rect{font-family:"url(example.png)";fill:url("#a")}</style>
+      <defs><linearGradient id="a"><stop stop-color="red"/></linearGradient></defs>
+      <rect width="1" height="1" style="/* url(other.png) */ font-family:'@import'"/>
+    </svg>
+    """
+
+    assert {:ok, png} = SvgRasterizer.rasterize(source, [], nil)
+    assert {:ok, %{data: <<255, 0, 0>>}} = PngDecoder.decode(png, nil, false)
+
+    assert {:ok, inline} = HtmlToPdf.render(source, system_font_discovery: false)
+
+    assert {:ok, mapped} =
+             HtmlToPdf.render("<img src='icon.svg'>",
+               assets: %{"icon.svg" => {:bytes, source}},
+               system_font_discovery: false
+             )
+
+    assert inline =~ "/Subtype /Image"
+    assert mapped =~ "/Subtype /Image"
+  end
+
   test "stretch viewport attributes keep unchanged transport for non-integer raster targets" do
     attributes = %{"width" => "10", "height" => "10"}
 
@@ -371,6 +395,28 @@ defmodule NativeElixirPdfUtilities.SvgValidatorGlobalStateTest do
              )
 
     assert {:ok, _} = SvgValidator.validate(svg("<style>rect{fill:url('#a')}</style>"), [], nil)
+
+    assert {:ok, _} =
+             SvgValidator.validate(svg(~s|<rect fill="url('#a' /* @import */)"/>|), [], nil)
+  end
+
+  test "SVG comments and strings cannot hide external or escaped CSS references" do
+    for content <- [
+          ~s|<style>/* @import */ @IMPORT 'other.css';</style>|,
+          ~s|<style>rect{font-family:"url(example.png)";fill:url(other.png)}</style>|,
+          ~s|<style>rect{fill:url('#a');stroke:URL( "other.png" )}</style>|,
+          ~s|<rect style="/* url(#a) */ fill:url('other.png')"/>|,
+          ~s|<rect style="fill:var(--paint,url('other.png'))"/>|,
+          ~s|<rect fill="url(/*path*/#a)"/>|,
+          ~s|<rect fill='url("other.png")'/>|,
+          ~S|<rect style="/* @import */ fill:u\72l(other.png)"/>|
+        ] do
+      assert {:error,
+              {:invalid_document, %{stage: :style, source: "SVG", line: 1, message: message}}} =
+               SvgValidator.validate(svg(content), [], nil)
+
+      assert message =~ "not authorized"
+    end
   end
 
   test "foreign attributes cannot replace the SVG path budget", %{limits: old} do

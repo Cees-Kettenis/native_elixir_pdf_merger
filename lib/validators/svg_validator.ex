@@ -5,6 +5,7 @@ defmodule NativeElixirPdfUtilities.Validators.SvgValidator do
   alias NativeElixirPdfUtilities.HtmlToPdf.HtmlTree
 
   alias NativeElixirPdfUtilities.Validators.{
+    CssSyntaxValidator,
     HtmlValidator,
     ForeignContentValidator
   }
@@ -1156,14 +1157,36 @@ defmodule NativeElixirPdfUtilities.Validators.SvgValidator do
     end
   end
 
+  @external_url ~S|url\((?![ \t\r\n\f]*["']?#)[^)]|
+  @external_css_reference ~r/@import\b|#{@external_url}/i
+  @external_url_function ~r/\A#{@external_url}/i
+
   defp validate_css_references(value, line) do
     if String.contains?(value, "\\") or
-         Regex.match?(~r/@import\b|url\(\s*["']?(?!\s*["']?#)[^)]/iu, value) do
+         (Regex.match?(@external_css_reference, value) and
+            external_css_reference?(CssSyntaxValidator.components(value))) do
       reject(
         "SVG external CSS resources and escaped resource references are not authorized",
         line
       )
     end
+  end
+
+  # Bare URLs are tokens. Quoted URLs are functions whose string argument
+  # must be checked with the opener, unlike ordinary CSS strings.
+  defp external_css_reference?(components) do
+    Enum.any?(components, fn component ->
+      case component do
+        %{kind: kind} when kind in [:comment, :string] ->
+          false
+
+        %{kind: :block, text: text, children: children} ->
+          Regex.match?(@external_url_function, text) or external_css_reference?(children)
+
+        %{text: text} ->
+          Regex.match?(@external_css_reference, text)
+      end
+    end)
   end
 
   defp reject(message, line) do

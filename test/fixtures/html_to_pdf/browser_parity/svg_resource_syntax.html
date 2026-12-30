@@ -1,0 +1,20 @@
+<!doctype html>
+<html><head><style>
+@page { size: 150pt 60pt; margin: 0 }
+html, body { margin: 0 }
+svg { display: block }
+</style></head><body>
+<svg width="200" height="80" xmlns="http://www.w3.org/2000/svg">
+  <style>
+    /* @import url(unused.css) */
+    .sample { font-family: "url(example.png)"; fill: #183e68 }
+  </style>
+  <defs>
+    <image id="abc" href="unused.png" width="8" height="8"/>
+    <rect id="tile" width="56" height="64" fill="#178556"/>
+  </defs>
+  <rect x="8" y="8" width="56" height="64" fill="#abc"/>
+  <rect x="72" y="8" width="56" height="64" class="sample"/>
+  <use href="#tile" x="136" y="8"/>
+</svg>
+</body></html>
