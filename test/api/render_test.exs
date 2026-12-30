@@ -380,6 +380,222 @@ defmodule NativeElixirPdfUtilities.RenderTest do
     assert pixels == :binary.copy(<<255, 0, 0, 128>>, 8)
   end
 
+  @multiply %{"BM" => {:name, "Multiply"}}
+  @screen %{"BM" => {:name, "Screen"}}
+  @group %{"S" => {:name, "Transparency"}, "CS" => {:name, "DeviceRGB"}}
+  @black <<0, 0, 0, 255>>
+
+  @tag :tmp_dir
+  test "clipped paint, ordinary forms and isolated groups blend into the same parent", %{
+    tmp_dir: dir
+  } do
+    red = "1 0 0 rg 0 0 4 2 re f "
+    blue = "0 0 1 rg 0 0 4 2 re f "
+    form = %{"Subtype" => {:name, "Form"}, "BBox" => [0, 0, 4, 2]}
+    group = Map.put(form, "Group", Map.put(@group, "I", true))
+    resources = %{"ExtGState" => %{"M" => @multiply}, "XObject" => %{"X" => ref(7)}}
+    options = %{"Group" => @group, "Resources" => resources}
+
+    for {body, extra} <- [
+          {"/M gs " <> blue, nil},
+          {"0 0 4 2 re W n /M gs " <> blue, nil},
+          {"/M gs /X Do", {form, blue}},
+          {"/X Do", {form, "/M gs " <> blue}},
+          {"/M gs /X Do", {group, blue}}
+        ] do
+      pdf = document(red <> body, options, extra)
+      path = Path.join(dir, "blend.pdf")
+      File.write!(path, pdf)
+      expected = :binary.copy(@black, 8)
+      assert {:ok, %{data: ^expected}} = Render.page_file(path, 1, dpi: 72, format: :rgba)
+
+      assert {:ok, %{data: ^expected}} =
+               Render.contact_sheet(pdf, pages: [1], columns: 1, width: 4, format: :rgba)
+
+      assert {:ok, png} = Render.page(pdf, 1, dpi: 72)
+
+      PdfVisualCompare.assert_preview!(png, %{
+        width: 4,
+        height: 2,
+        pixels: :binary.copy(<<0, 0, 0>>, 8)
+      })
+    end
+  end
+
+  test "nested clips preserve normal paint around blends and restore the previous transform" do
+    options = %{"Resources" => %{"ExtGState" => %{"M" => @multiply}}}
+
+    body = """
+    1 0 0 rg 0 0 4 2 re f
+    q 0 0 3 2 re W n 1 0 0 1 1 0 cm
+    q 0 0 3 2 re W* n 0 1 0 rg -1 0 4 2 re f
+    q /M gs 0 0 1 rg -1 0 4 2 re f Q
+    0 0 1 rg 1 0 1 2 re f Q
+    1 1 1 rg -1 0 1 2 re f Q
+    0 0 1 rg 3 0 1 1 re f
+    """
+
+    assert {:ok, %{data: pixels}} =
+             Render.page(document(body, options), 1, format: :rgba, dpi: 72)
+
+    assert pixels == @white <> @black <> @blue <> @red <> @white <> @black <> @blue <> @blue
+  end
+
+  test "isolation keeps inner blends local and applies the invoking opacity once" do
+    form = %{
+      "Subtype" => {:name, "Form"},
+      "BBox" => [0, 0, 4, 2],
+      "Group" => Map.put(@group, "I", true)
+    }
+
+    modes = %{"Half" => Map.put(@multiply, "ca", 0.5), "S" => @screen}
+    resources = %{"XObject" => %{"X" => ref(7)}, "ExtGState" => modes}
+    stream = {form, "/S gs 0 0 1 rg 0 0 3 2 re f 1 0 3 2 re f"}
+    pdf = document("1 0 0 rg 0 0 4 2 re f /Half gs /X Do", %{"Resources" => resources}, stream)
+    assert {:ok, %{data: pixels}} = Render.page(pdf, 1, dpi: 72, format: :rgba)
+    # Half alpha covers 128 of the 255 red levels, even where both marks overlap.
+    assert pixels == :binary.copy(<<127, 0, 0, 255>>, 8)
+  end
+
+  test "the first blend sees transparency before the page is placed on the selected background" do
+    for group <- [%{}, %{"Group" => @group}],
+        mode <- [@screen, %{"BM" => {:name, "Difference"}}] do
+      opts = Map.put(group, "Resources", %{"ExtGState" => %{"B" => mode}})
+      pdf = document("/B gs 0 0 1 rg 0 0 2 2 re f", opts)
+
+      for {background, blank} <- [
+            {:white, @white},
+            {:transparent, <<0, 0, 0, 0>>},
+            {"#ff0000", @red}
+          ] do
+        expected = :binary.copy(@blue <> @blue <> blank <> blank, 2)
+
+        assert {:ok, %{data: ^expected}} =
+                 Render.page(pdf, 1, dpi: 72, format: :rgba, background: background)
+
+        assert {:ok, %{data: ^expected}} =
+                 Render.contact_sheet(pdf,
+                   pages: [1],
+                   width: 4,
+                   columns: 1,
+                   format: :rgba,
+                   background: background
+                 )
+      end
+
+      assert {:ok, %{data: crop}} =
+               Render.page(pdf, 1, region: [0, 0, 3.5, 2], dpi: 72, format: :rgba)
+
+      assert crop == :binary.copy(@blue <> @blue <> @white <> @white, 2)
+    end
+  end
+
+  test "highlight annotations and comparison overlays keep the underlying black marks" do
+    black = document("0 0 100 100 re f", %{"MediaBox" => [0, 0, 100, 100]})
+
+    assert {:ok, highlighted} =
+             NativeElixirPdfUtilities.Annotations.add(black, 1, %{
+               type: :highlight,
+               rect: [20, 20, 80, 80],
+               color: [1, 1, 0]
+             })
+
+    assert {:ok, %{data: rgba}} = Render.page(highlighted, 1, dpi: 72, format: :rgba)
+    assert binary_part(rgba, 4 * 5050, 4) == @black
+
+    page = fn x ->
+      document("0 g 80 20 40 60 re f #{x} 20 40 60 re f", %{"MediaBox" => [0, 0, 200, 100]})
+    end
+
+    assert {:ok, %{pdf: overlay}} =
+             Compare.compare(page.(10), page.(150),
+               mode: :visual,
+               include_pdf: true,
+               presentation: :overlay,
+               summary: false,
+               pages: :changed
+             )
+
+    assert {:ok, %{width: 595, data: rgba}} = Render.page(overlay, 1, dpi: 72, format: :rgba)
+    assert binary_part(rgba, 4 * (595 * 200 + 297), 4) == @black
+    assert <<r, g, b, 255>> = binary_part(rgba, 4 * (595 * 200 + 486), 4)
+    assert_in_delta r, 5, 1
+    assert_in_delta g, 231, 1
+    assert_in_delta b, 246, 1
+  end
+
+  test "every clipped blend and the isolated page are admitted before rasterization" do
+    opts = %{"Resources" => %{"ExtGState" => %{"M" => @multiply}}}
+    pdf = document("0 0 4 2 re W n /M gs 0 0 4 2 re f 0 0 4 2 re f", opts)
+    draw = fn -> Render.page(pdf, 1, dpi: 72, format: :rgba) end
+    # Canvas, two fills, two clips, two blends and the isolated page.
+    assert {{:ok, image}, 64} = ResourceBudget.measure_operation(:max_raster_work, draw)
+    assert {:ok, ^image} = with_raster_allowance(64, draw)
+
+    assert {:error, {:resource_limit_exceeded, %{message: message}}} =
+             with_raster_allowance(63, draw)
+
+    assert message =~ "max_raster_work"
+    assert {:ok, ^image} = draw.()
+
+    # Four nested clips on one fill need four masks, with no extra passes
+    # for the definitions of the inner clips.
+    nested = String.duplicate("0 0 4 2 re W n ", 4) <> "/M gs 0 0 4 2 re f"
+    pdf = document(nested, opts)
+
+    assert {{:ok, ^image}, 64} =
+             ResourceBudget.measure_operation(:max_raster_work, fn ->
+               Render.page(pdf, 1, dpi: 72, format: :rgba)
+             end)
+  end
+
+  @tag :browser_parity
+  test "an isolated page with Screen and clipped Multiply matches Chromium and Poppler" do
+    # Compositing and Blending Level 1, CR 2015-01-13 §§8–10.
+    resources = %{"ExtGState" => %{"M" => @multiply, "S" => @screen}}
+
+    pdf =
+      document(
+        """
+        1 0 0 rg 48 0 144 48 re f
+        /S gs 0 0 1 rg 0 0 96 48 re f
+        96 0 48 48 re W n /M gs 96 0 96 48 re f
+        """,
+        %{"MediaBox" => [0, 0, 192, 48], "Group" => @group, "Resources" => resources}
+      )
+
+    assert {:ok, single} = NativeElixirPdfUtilities.Transform.pick_pages(pdf, [1])
+
+    stats =
+      PdfVisualCompare.assert_browser_match!(
+        Paths.fixture("html_to_pdf/browser_parity/preview_blend_backdrop.html"),
+        # Chromium prints the two blend layers as flat blue. Its print-media
+        # compositor preserves both blends in this single 192 × 48 pt scene.
+        compositor_reference: :png,
+        render_opts: [page_size: {192, 48}, margin: 0],
+        native_renderer: fn _, _ -> {:ok, single} end,
+        max_changed_ratio: 0.01,
+        max_average_delta: 0.01
+      )
+
+    assert {:ok, png} = Render.page(single, 1, dpi: 72)
+
+    for engine <- ["native", "chromium"] do
+      reference = PdfVisualCompare.read_ppm!(Path.join(stats.artifact_dir, engine <> "-1.ppm"))
+
+      for {x, expected} <- [
+            {24, <<0, 0, 255>>},
+            {72, <<255, 0, 255>>},
+            {120, <<0, 0, 0>>},
+            {168, <<255, 0, 0>>}
+          ] do
+        assert binary_part(reference.pixels, 3 * (24 * 192 + x), 3) == expected
+      end
+
+      PdfVisualCompare.assert_preview!(png, reference)
+    end
+  end
+
   test "only selected streams are painted and malformed or unsupported content fails explicitly" do
     for {body, stream, reason} <- [
           {"Q", nil, :invalid_pdf_input},

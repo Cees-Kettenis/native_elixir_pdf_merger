@@ -1,0 +1,10 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+@page { size: 192pt 48pt; margin: 0 }
+body { margin: 0 }
+section { position: relative; width: 192pt; height: 48pt; isolation: isolate }
+div { position: absolute; width: 96pt; height: 48pt; background: blue }
+.red { left: 48pt; width: 144pt; background: red }
+.screen { mix-blend-mode: screen }
+.multiply { left: 96pt; clip-path: inset(0 50% 0 0); mix-blend-mode: multiply }
+</style></head><body><section data-compositor-reference><div class="red"></div><div class="screen"></div><div class="multiply"></div></section></body></html>

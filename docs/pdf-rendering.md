@@ -85,6 +85,7 @@ true = byte_size(pixels) == width * height * 4
 
 Each pixel has four bytes in red, green, blue, alpha order, with straight
 alpha. Rows run left to right starting at the top, with no padding.
+Page artwork blends before the preview background is applied.
 A transparent background leaves painted white objects white.
 
 ## Appearance and limits

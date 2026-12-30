@@ -2,7 +2,16 @@ defmodule NativeElixirPdfUtilities.Render.Content do
   @moduledoc false
 
   alias NativeElixirPdfUtilities.Diagnostics
-  alias NativeElixirPdfUtilities.Render.{Glyph, Graphics, Image, Shading, Stroke, Text}
+
+  alias NativeElixirPdfUtilities.Render.{
+    Composition,
+    Glyph,
+    Graphics,
+    Image,
+    Shading,
+    Stroke,
+    Text
+  }
 
   alias NativeElixirPdfUtilities.Validators.{
     PdfValidator,
@@ -51,8 +60,7 @@ defmodule NativeElixirPdfUtilities.Render.Content do
              do: RenderAnnotationValidator.appearances(source, page),
              else: {:ok, []}
            ) do
-      Enum.reduce_while(appearances, {:ok, body, preparation}, fn {ref, matrix},
-                                                                  {:ok, svg, prep} ->
+      Enum.reduce_while(appearances, {:ok, [], preparation}, fn {ref, matrix}, {:ok, svg, prep} ->
         placed = %{graphics | matrix: matrix}
 
         result =
@@ -67,17 +75,18 @@ defmodule NativeElixirPdfUtilities.Render.Content do
                    {:ok, drawing, prep} <-
                      draw_instructions(child, instructions, placed, text, prep) do
                 bounds = ~s(<rect width="#{width}" height="#{height}"/>)
-                {:ok, [start_clip(bounds, matrix), drawing, "</g>"], prep}
+                {:ok, Composition.clip(bounds, matrix, drawing), prep}
               end
           end
 
         case result do
-          {:ok, drawing, prep} -> {:cont, {:ok, [svg, drawing], prep}}
+          {:ok, drawing, prep} -> {:cont, {:ok, [drawing | svg], prep}}
           error -> {:halt, error}
         end
       end)
       |> case do
-        {:ok, svg, _} -> {:ok, svg}
+        {:ok, [], _} when is_tuple(body) -> {:ok, body}
+        {:ok, drawings, _} -> Composition.render(body ++ Enum.reverse(drawings), context)
         error -> error
       end
     end
@@ -102,6 +111,7 @@ defmodule NativeElixirPdfUtilities.Render.Content do
       text: text,
       path: Graphics.path(),
       clips: 0,
+      parents: [],
       stack: [],
       depth: 0,
       drawings: [],
@@ -118,7 +128,7 @@ defmodule NativeElixirPdfUtilities.Render.Content do
     end)
     |> case do
       {:ok, result} ->
-        items = Enum.reverse(result.drawings, List.duplicate("</g>", result.clips))
+        items = Enum.reverse(close_clips(result, 0).drawings)
         {:ok, finish(items, context.direct), result.preparation}
 
       error ->
@@ -141,7 +151,7 @@ defmodule NativeElixirPdfUtilities.Render.Content do
         [{graphics, text, clips} | stack] = state.stack
         # q/Q save text parameters, but the text and line matrices belong to BT/ET.
         text = %{text | text_matrix: state.text.text_matrix, line_matrix: state.text.line_matrix}
-        ends = String.duplicate("</g>", state.clips - clips)
+        state = close_clips(state, clips)
 
         {:ok,
          %{
@@ -149,9 +159,7 @@ defmodule NativeElixirPdfUtilities.Render.Content do
            | stack: stack,
              depth: state.depth - 1,
              graphics: graphics,
-             text: text,
-             clips: clips,
-             drawings: if(ends == "", do: state.drawings, else: [ends | state.drawings])
+             text: text
          }}
 
       "BDC" when hd(args) == {:name, "OC"} ->
@@ -224,8 +232,15 @@ defmodule NativeElixirPdfUtilities.Render.Content do
 
           if clip do
             with :ok <- RenderContentValidator.layer(context, result.clips + 1) do
-              start = start_clip(clip, graphics.matrix)
-              {:ok, %{result | clips: result.clips + 1, drawings: [start | result.drawings]}}
+              parent = {clip, graphics.matrix, result.drawings}
+
+              {:ok,
+               %{
+                 result
+                 | clips: result.clips + 1,
+                   parents: [parent | result.parents],
+                   drawings: []
+               }}
             end
           else
             {:ok, result}
@@ -260,32 +275,26 @@ defmodule NativeElixirPdfUtilities.Render.Content do
          {:ok, body, prep} <-
            stream(%{child | direct: false}, [ref], %{inner | matrix: matrix}, text, prep) do
       bounds = ~s(<rect x="#{x}" y="#{y}" width="#{w}" height="#{h}"/>)
-      # In an isolated group the invoking opacity applies once to the composite.
-      body =
-        if child.group do
-          [
-            ~s(<g opacity="#{graphics.fill_opacity}" style="isolation:isolate;mix-blend-mode:#{graphics.blend}">),
-            body,
-            "</g>"
-          ]
-        else
-          body
-        end
-
-      {:ok, [start_clip(bounds, matrix), body, "</g>"], prep}
+      group = if child.group, do: {graphics.blend, graphics.fill_opacity}
+      {:ok, Composition.clip(bounds, matrix, body, group), prep}
     end
   end
 
   defp unique_id, do: System.unique_integer([:positive])
 
-  defp start_clip(path, matrix) do
-    id = "clip#{unique_id()}"
+  defp close_clips(state, depth) do
+    if state.clips == depth do
+      state
+    else
+      [{path, matrix, previous} | parents] = state.parents
+      items = state.drawings |> Enum.reverse() |> Enum.map(&svg/1)
+      clip = Composition.clip(path, matrix, items)
 
-    [
-      ~s|<clipPath id="#{id}" transform="matrix(#{Enum.join(matrix, " ")})">|,
-      path,
-      ~s|</clipPath><g clip-path="url(##{id})">|
-    ]
+      close_clips(
+        %{state | clips: state.clips - 1, parents: parents, drawings: [clip | previous]},
+        depth
+      )
+    end
   end
 
   # Keep the original paint order. A single unsupported mark sends the entire
@@ -364,16 +373,13 @@ defmodule NativeElixirPdfUtilities.Render.Content do
   end
 
   defp group(graphics, drawing) do
-    blend =
-      if graphics.blend == "normal", do: "", else: ~s( style="mix-blend-mode:#{graphics.blend}")
-
     group = [
-      ~s|<g transform="matrix(#{Enum.join(graphics.matrix, " ")})"#{blend}>|,
+      ~s|<g transform="matrix(#{Enum.join(graphics.matrix, " ")})">|,
       drawing,
       "</g>"
     ]
 
     PdfValidator.charge_reader_budget(:max_work, IO.iodata_length(group))
-    group
+    if graphics.blend == "normal", do: group, else: {:blend, graphics.blend, group}
   end
 end
