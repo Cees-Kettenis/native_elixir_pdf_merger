@@ -9,6 +9,70 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.TextShapingTest do
   import NativeElixirPdfUtilities.TestSupport.OpenTypeFixture,
     only: [join: 2, words: 1, coverage: 1]
 
+  test "shaping requires proper lists of inline pieces, source characters and fragments" do
+    font = Fixture.font()
+    piece = %{text: "A", owner: :first}
+    fragment = %{owner: :first, text: "A", offset: 0}
+    character = %{displayed: "A", fragments: [fragment]}
+
+    assert {:ok, %{glyphs: [%{fragments: [^fragment]}]}} = Font.shape([piece], font)
+
+    assert {:ok, %{glyphs: [%{fragments: [^fragment]}]}} =
+             Font.shape("A", font, characters: [character])
+
+    for {text, options, subject} <- [
+          {[piece | :bad], [], "inline text pieces"},
+          {"A", [characters: [character | :bad]], "source characters"},
+          {"A", [characters: [%{character | fragments: [fragment | :bad]}]], "source fragments"}
+        ] do
+      assert {:error, {:invalid_text, diagnostic}} = Font.shape(text, font, options)
+      assert diagnostic.stage == :font
+      assert diagnostic.reason == :invalid_text
+      assert diagnostic.operation == :itemize_text
+      assert diagnostic.message =~ subject
+      assert diagnostic.message =~ "proper list"
+    end
+  end
+
+  test "shaping and PDF writing reject an improper embedded width list" do
+    alias NativeElixirPdfUtilities.HtmlToPdf.PdfWriter
+
+    assert {:ok, [font]} =
+             Font.load_configured_faces([
+               %{family: "Selected", path: Paths.fixture("fonts/selected-container-sans.ttf")}
+             ])
+
+    box = %{
+      type: :text,
+      text: "H",
+      font: Font.pdf_name(font),
+      font_face: font,
+      font_size: 12,
+      x: 0,
+      y: 20,
+      width: 10,
+      color: {0, 0, 0}
+    }
+
+    assert {:ok, %{glyphs: [_]}} = Font.shape("H", font)
+    assert {:ok, _pdf} = PdfWriter.render([%{size: {100, 100}, boxes: [box]}])
+
+    invalid = %{font | widths: [500 | :bad]}
+    assert {:error, {:invalid_font, diagnostic}} = Font.shape("H", invalid)
+    assert diagnostic.stage == :font
+    assert diagnostic.reason == :invalid_font
+    assert diagnostic.operation == :shape_text
+    assert diagnostic.message =~ "valid selected font metrics"
+
+    assert {:error, {:invalid_pdf_input, diagnostic}} =
+             PdfWriter.render([%{size: {100, 100}, boxes: [%{box | font_face: invalid}]}])
+
+    assert diagnostic.stage == :pdf
+    assert diagnostic.reason == :invalid_pdf_input
+    assert diagnostic.operation == :write_pdf
+    assert diagnostic.message =~ "valid embedded font data"
+  end
+
   test "physical face admission shares metadata variants and rechecks every edited metric" do
     alias NativeElixirPdfUtilities.Validators.{FontValidator, ResourceBudgetValidator}
     original = Map.put(Fixture.font(), :kerning, %{{1, 2} => -20})

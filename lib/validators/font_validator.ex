@@ -3,6 +3,7 @@ defmodule NativeElixirPdfUtilities.Validators.FontValidator do
 
   alias NativeElixirPdfUtilities.Diagnostics
   alias NativeElixirPdfUtilities.Limits
+  alias NativeElixirPdfUtilities.Validators.CollectionValidator
   alias NativeElixirPdfUtilities.Validators.MathFontValidator
   alias NativeElixirPdfUtilities.Validators.CssFontValidator
   alias NativeElixirPdfUtilities.Validators.HtmlValidator
@@ -135,6 +136,35 @@ defmodule NativeElixirPdfUtilities.Validators.FontValidator do
       {:ok, ^fonts} -> :ok
       _ -> :error
     end
+  end
+
+  @doc "Admits a CSS font-family value or an ordered fallback list before resolving any faces."
+  @spec prepare_fallback_families(term()) ::
+          {:ok, [String.t()]} | {:error, {:invalid_font, Diagnostics.diagnostic()}}
+  def prepare_fallback_families(value) do
+    cond do
+      CollectionValidator.proper_list?(value) ->
+        {:ok, normalize_families(Enum.filter(value, &is_binary/1))}
+
+      is_list(value) ->
+        Diagnostics.error(:font, :invalid_font, "font families must form a proper fallback list",
+          operation: :resolve_font,
+          module: __MODULE__,
+          source: "font-family"
+        )
+
+      is_binary(value) ->
+        {:ok, normalize_families(HtmlValidator.split_css_comma(value))}
+
+      true ->
+        {:ok, []}
+    end
+  end
+
+  defp normalize_families(families) do
+    families
+    |> Enum.map(fn family -> family |> String.trim() |> String.trim("\"") |> String.trim("'") end)
+    |> Enum.reject(&(&1 == ""))
   end
 
   @doc "Prepares a nonblank UTF-8 default family or ordered family list."
@@ -2364,13 +2394,18 @@ defmodule NativeElixirPdfUtilities.Validators.FontValidator do
              default_width >= 0 and is_map(cmap) and is_integer(ascent) and
              is_integer(descent) and is_integer(x_min) and is_integer(y_min) and
              is_integer(x_max) and is_integer(y_max) ->
-        valid_kerning?(Map.get(face, :kerning, %{}), length(widths)) and
-          Regex.match?(~r/\A[A-Za-z0-9_.+-]+\z/, pdf_name) and
-          units_per_em <= 65_535 and default_width <= 65_535 and
-          Enum.all?([ascent, descent, x_min, y_min, x_max, y_max], &(&1 in -32_768..32_767)) and
-          length(widths) <= 65_535 and
-          Enum.all?(widths, &(is_integer(&1) and &1 in 0..65_535)) and
-          map_size(cmap) <= 65_535
+        case CollectionValidator.bounded_length(widths, 65_535) do
+          {:ok, glyph_count} ->
+            valid_kerning?(Map.get(face, :kerning, %{}), glyph_count) and
+              Regex.match?(~r/\A[A-Za-z0-9_.+-]+\z/, pdf_name) and
+              units_per_em <= 65_535 and default_width <= 65_535 and
+              Enum.all?([ascent, descent, x_min, y_min, x_max, y_max], &(&1 in -32_768..32_767)) and
+              Enum.all?(widths, &(is_integer(&1) and &1 in 0..65_535)) and
+              map_size(cmap) <= 65_535
+
+          _ ->
+            false
+        end
 
       _ ->
         false

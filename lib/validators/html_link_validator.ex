@@ -10,6 +10,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlLinkValidator do
   """
 
   alias NativeElixirPdfUtilities.HtmlToPdf.DrawingGeometry
+  alias NativeElixirPdfUtilities.Validators.CollectionValidator
   alias NativeElixirPdfUtilities.Validators.WriterValidator
   alias NativeElixirPdfUtilities.Diagnostics
   alias NativeElixirPdfUtilities.Validators.HtmlValidator
@@ -330,27 +331,28 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlLinkValidator do
   @doc false
   @spec validate_boxes([map()]) :: :ok | {:error, {atom(), Diagnostics.diagnostic()}}
   def validate_boxes(boxes) do
-    if Enum.all?(boxes, fn box ->
-         case box do
-           box when is_map(box) ->
-             targets = Map.get(box, :html_targets, [])
-             targets_valid? = valid_box_targets?(targets)
+    if CollectionValidator.proper_list?(boxes) and
+         Enum.all?(boxes, fn box ->
+           case box do
+             box when is_map(box) ->
+               targets = Map.get(box, :html_targets, [])
+               targets_valid? = valid_box_targets?(targets)
 
-             origin_valid? =
-               targets == [] or
-                 (match?({:ok, _}, HtmlValidator.normalize_geometry_number(Map.get(box, :x))) and
-                    match?({:ok, _}, HtmlValidator.normalize_geometry_number(Map.get(box, :y))))
+               origin_valid? =
+                 targets == [] or
+                   (match?({:ok, _}, HtmlValidator.normalize_geometry_number(Map.get(box, :x))) and
+                      match?({:ok, _}, HtmlValidator.normalize_geometry_number(Map.get(box, :y))))
 
-             destination = Map.get(box, :link_destination)
+               destination = Map.get(box, :link_destination)
 
-             targets_valid? and origin_valid? and
-               valid_prepared_destination?(destination) and
-               (destination == nil or Map.get(box, :type) in [:text, :image, :link_region])
+               targets_valid? and origin_valid? and
+                 valid_prepared_destination?(destination) and
+                 (destination == nil or Map.get(box, :type) in [:text, :image, :link_region])
 
-           _ ->
-             false
-         end
-       end) do
+             _ ->
+               false
+           end
+         end) do
       :ok
     else
       Diagnostics.error(
@@ -518,7 +520,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlLinkValidator do
   @spec validate_expected_targets(term(), term()) ::
           :ok | {:error, {atom(), Diagnostics.diagnostic()}}
   def validate_expected_targets(targets, scope) do
-    if is_list(targets) and
+    if CollectionValidator.proper_list?(targets) and
          Enum.all?(targets, fn target ->
            case target do
              %{identity: {document, tree, _node} = identity, source: source} ->

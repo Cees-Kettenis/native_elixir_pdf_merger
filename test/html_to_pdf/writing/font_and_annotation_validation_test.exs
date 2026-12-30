@@ -169,6 +169,49 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.FontAndAnnotationValidationTest do
     end
   end
 
+  test "glyph runs, gauge stops and link quadrilaterals require proper lists", %{
+    text: text,
+    rect: rect
+  } do
+    glyph = Map.fetch!(text.font_face.cmap, ?A)
+    run = Map.merge(text, %{glyph_ids: [glyph], glyph_advances: [8]})
+    colors = [{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0, 0, 0}]
+    gauge = Map.put(rect, :gauge_gradient, colors)
+    left = [{10, 20}, {15, 20}, {15, 30}, {10, 30}]
+    right = [{15, 20}, {20, 20}, {20, 30}, {15, 30}]
+
+    link = %{
+      type: :link_region,
+      x: 10,
+      y: 20,
+      width: 10,
+      height: 10,
+      link_url: "https://example.test/guide",
+      link_quads: [left, right]
+    }
+
+    assert {:ok, pdf} = PdfWriter.render([%{size: {100, 100}, boxes: [run, gauge, link]}])
+    assert pdf =~ "/Shading << /Gauge"
+    assert pdf =~ "/QuadPoints"
+
+    for {box, key, invalid} <- [
+          {run, :glyph_ids, [glyph | :bad]},
+          {run, :glyph_advances, [8 | :bad]},
+          {gauge, :gauge_gradient, colors ++ :bad},
+          {text, :gauge_gradient, colors ++ :bad},
+          {link, :link_quads, [left | :bad]},
+          {link, :link_quads, [left, right ++ :bad]}
+        ] do
+      assert {:error, {:invalid_pdf_input, diagnostic}} =
+               PdfWriter.render([%{size: {100, 100}, boxes: [Map.put(box, key, invalid)]}])
+
+      assert diagnostic.stage == :pdf
+      assert diagnostic.reason == :invalid_pdf_input
+      assert diagnostic.operation == :write_pdf
+      assert diagnostic.message =~ Atom.to_string(key)
+    end
+  end
+
   test "authored link corners remain clipped to the page and nested source plane", %{
     group: group
   } do

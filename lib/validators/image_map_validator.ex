@@ -1,6 +1,7 @@
 defmodule NativeElixirPdfUtilities.Validators.ImageMapValidator do
   @moduledoc "Canonical scoped HTML image-map association, area parsing and ordered hit testing."
   alias NativeElixirPdfUtilities.Diagnostics
+  alias NativeElixirPdfUtilities.Validators.CollectionValidator
   alias NativeElixirPdfUtilities.Validators.HtmlValidator
 
   # Fixed native layout precision, not a configurable resource ceiling.
@@ -351,9 +352,9 @@ defmodule NativeElixirPdfUtilities.Validators.ImageMapValidator do
             [x, y, width, height],
             &match?({:ok, _}, HtmlValidator.normalize_geometry_number(&1))
           ) and
-          is_list(quads) and quads != [] and
+          CollectionValidator.proper_list?(quads) and quads != [] and
           Enum.all?(quads, fn quad ->
-            is_list(quad) and length(quad) == 4 and
+            match?([_, _, _, _], quad) and
               Enum.all?(quad, fn point ->
                 case point do
                   {px, py} ->

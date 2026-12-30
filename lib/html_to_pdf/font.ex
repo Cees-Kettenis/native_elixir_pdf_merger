@@ -253,36 +253,45 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Font do
 
   @doc """
   Resolves a CSS font-family value or fallback list to a supported font face.
+  An improper fallback list returns an `:invalid_font` diagnostic.
   """
   @spec resolve(String.t() | [String.t()], number(), font_style(), registry()) ::
-          {:ok, [String.t()], font_face()} | :error | {:error, {:resource_limit_exceeded, map()}}
+          {:ok, [String.t()], font_face()}
+          | :error
+          | {:error, {:invalid_font | :resource_limit_exceeded, map()}}
   def resolve(family_value, weight, style, registry) do
     FontValidator.with_budget(fn ->
-      families = font_families(family_value)
+      with {:ok, families} <- FontValidator.prepare_fallback_families(family_value) do
+        faces = family_faces(families, weight, style, registry)
 
-      case List.first(requested_faces(families, weight, style, registry)) ||
-             embedded_family(@bundled_font_family, weight, style, registry) do
-        nil -> :error
-        font -> {:ok, families, font}
+        case List.first(faces) || embedded_family(@bundled_font_family, weight, style, registry) do
+          nil -> :error
+          font -> {:ok, families, font}
+        end
       end
     end)
   end
 
   @doc false
   @spec requested_faces(String.t() | [String.t()], number(), font_style(), registry()) ::
-          [embedded_font()] | {:error, {:resource_limit_exceeded, map()}}
+          [embedded_font()] | {:error, {:invalid_font | :resource_limit_exceeded, map()}}
   def requested_faces(family_value, weight, style, registry) do
     FontValidator.with_budget(fn ->
-      family_value
-      |> font_families()
-      |> Enum.flat_map(fn family ->
-        case embedded_family_faces(family, weight, style, registry) do
-          [] -> List.wrap(resolve_family(family, weight, style, registry))
-          faces -> faces
-        end
-      end)
-      |> Enum.uniq_by(&{pdf_name(&1), Map.get(&1, :unicode_range)})
+      with {:ok, families} <- FontValidator.prepare_fallback_families(family_value) do
+        family_faces(families, weight, style, registry)
+      end
     end)
+  end
+
+  defp family_faces(families, weight, style, registry) do
+    families
+    |> Enum.flat_map(fn family ->
+      case embedded_family_faces(family, weight, style, registry) do
+        [] -> List.wrap(resolve_family(family, weight, style, registry))
+        faces -> faces
+      end
+    end)
+    |> Enum.uniq_by(&{pdf_name(&1), Map.get(&1, :unicode_range)})
   end
 
   @doc """
@@ -1199,32 +1208,6 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.Font do
         :error -> {:cont, previous_failure}
       end
     end)
-  end
-
-  defp font_families(family_value) do
-    case family_value do
-      families when is_list(families) ->
-        families
-        |> Enum.filter(&is_binary/1)
-        |> Enum.map(&normalize_family/1)
-        |> Enum.reject(&(&1 == ""))
-
-      family when is_binary(family) ->
-        family
-        |> HtmlValidator.split_css_comma()
-        |> Enum.map(&normalize_family/1)
-        |> Enum.reject(&(&1 == ""))
-
-      _ ->
-        []
-    end
-  end
-
-  defp normalize_family(family) do
-    family
-    |> String.trim()
-    |> String.trim("\"")
-    |> String.trim("'")
   end
 
   defp resolve_family(family, weight, style, registry) do

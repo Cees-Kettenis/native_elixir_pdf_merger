@@ -91,6 +91,23 @@ defmodule NativeElixirPdfUtilities.Validators.WriterValidatorTest do
     refute pdf =~ "/Subtype /Link"
   end
 
+  test "direct group preparation admits nested box lists before validating paint" do
+    group = %{
+      type: :drawing_group,
+      width: 10,
+      height: 10,
+      transform: {1, 0, 0, 1, 0, 0},
+      boxes: []
+    }
+
+    glyphs = %{type: :glyph_group, actual_text: "a", boxes: [%{type: :text} | :bad]}
+
+    assert {:error, {:invalid_pdf_input, diagnostic}} =
+             WriterValidator.validate_drawing_group(%{group | boxes: [glyphs]})
+
+    assert diagnostic.message =~ "boxes must be a proper list"
+  end
+
   test "drawing group accessible text must be valid UTF-8" do
     drawing = %{
       type: :drawing_group,

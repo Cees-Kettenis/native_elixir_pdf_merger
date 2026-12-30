@@ -493,7 +493,8 @@ defmodule NativeElixirPdfUtilities.Validators.ProtectionValidator do
         {:ok, @all_permissions}
 
       permissions when is_list(permissions) ->
-        if Enum.all?(permissions, &is_map_key(@name_keys, &1)) do
+        if CollectionValidator.proper_list?(permissions) and
+             Enum.all?(permissions, &is_map_key(@name_keys, &1)) do
           mask =
             Enum.reduce(permissions, -3392, fn name, mask ->
               mask ||| 1 <<< (Map.fetch!(@name_keys, name) - 1)

@@ -1761,21 +1761,20 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
   @spec check_render_resource(Limits.key(), number(), atom()) :: :ok
   @compile {:inline, check_render_resource: 3}
   def check_render_resource(limit, amount, stage) do
-    case amount <= Limits.get(limit) do
-      true ->
-        :ok
+    maximum = Limits.get(limit)
+    if amount <= maximum, do: :ok, else: render_limit_exceeded(limit, maximum, stage)
+  end
 
-      false ->
-        throw(
-          {:render_resource_limit,
-           Diagnostics.error(
-             stage,
-             :resource_limit_exceeded,
-             "rendering exceeds #{limit} (configured limit #{Limits.get(limit)})",
-             module: __MODULE__
-           )}
-        )
-    end
+  defp render_limit_exceeded(limit, maximum, stage) do
+    throw(
+      {:render_resource_limit,
+       Diagnostics.error(
+         stage,
+         :resource_limit_exceeded,
+         "rendering exceeds #{limit} (configured limit #{maximum})",
+         module: __MODULE__
+       )}
+    )
   end
 
   @doc false
@@ -5940,19 +5939,11 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
              dom,
              opts,
              NativeElixirPdfUtilities.HtmlToPdf.Font.normalize_options(opts)
-           ) do
+           ),
+         :ok <- validate_stylesheets(sources, :css) do
       budget_result = validate_css_budget(budget)
 
       cond do
-        not (is_list(sources) and Enum.all?(sources, &is_binary/1)) ->
-          Diagnostics.error(
-            :css,
-            :invalid_options,
-            "source stylesheets must be a list of CSS strings; file and URL references require separate resource policy",
-            module: __MODULE__,
-            source: "stylesheets"
-          )
-
         not is_function(consumer, 3) ->
           Diagnostics.error(
             :css,
@@ -6122,7 +6113,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
                  is_boolean(:maps.get(:_css_pixel_viewport, styled_tree, false)) do
             true ->
               {page_size_result, margins_result} = geometry.()
-              validate_render_tree(children)
+              validate_render_tree(children, :layout)
 
               with :ok <-
                      NativeElixirPdfUtilities.Validators.HtmlLinkValidator.validate_expected_targets(
@@ -6393,9 +6384,8 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
         {%{type: :layout, page_size: {width, height} = page_size, boxes: boxes}, opts}
         when is_number(width) and width > 0 and is_number(height) and height > 0 and
                is_list(boxes) and is_list(opts) ->
-          check_render_resource(:max_entries, length(boxes), :pagination)
-
-          with true <- Keyword.keyword?(opts),
+          with true <- valid_render_list?(boxes, :pagination),
+               true <- Keyword.keyword?(opts),
                :ok <- validate_page_spread(layout_tree),
                {:ok, margins} <- margins_result,
                :ok <- validate_page_size(page_size),
@@ -6633,7 +6623,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
   def validate_font_fallback_input(styled_tree, unsupported_glyphs) do
     with :ok <- validate_unsupported_glyphs(unsupported_glyphs) do
       case styled_tree do
-        %{type: :document, children: children} when is_list(children) ->
+        %{type: :document, children: children} when is_list(children) and length(children) >= 0 ->
           validate_font_input_nodes(children)
 
         _ ->
@@ -7325,7 +7315,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
                  Keyword.take(opts, [:html_recovery])
                ),
              :ok <- NativeElixirPdfUtilities.Validators.PrintMediaValidator.validate_options(opts),
-             :ok <- validate_stylesheets(Keyword.get(opts, :stylesheets, [])),
+             :ok <- validate_stylesheets(Keyword.get(opts, :stylesheets, []), :options),
              :ok <-
                validate_asset_options(
                  Keyword.get(opts, :assets, %{}),
@@ -7366,28 +7356,39 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
     end
   end
 
-  defp validate_stylesheets(stylesheets) do
-    valid? =
-      is_list(stylesheets) and
-        Enum.all?(stylesheets, fn stylesheet ->
-          case stylesheet do
-            {:css, css} when is_binary(css) -> true
-            {:file, path} when is_binary(path) -> true
-            _ -> false
-          end
-        end)
+  defp validate_stylesheets(stylesheets, stage) do
+    with_render_budget(fn ->
+      valid? =
+        valid_render_list?(stylesheets, stage) and
+          Enum.all?(stylesheets, fn stylesheet ->
+            case {stage, stylesheet} do
+              {:css, css} when is_binary(css) -> true
+              {:options, {kind, value}} when kind in [:css, :file] and is_binary(value) -> true
+              _ -> false
+            end
+          end)
 
-    case valid? do
-      true ->
-        :ok
+      cond do
+        valid? ->
+          :ok
 
-      false ->
-        Diagnostics.error(
-          :options,
-          :invalid_options,
-          "stylesheets option must be a list of {:css, css} or {:file, path} tuples"
-        )
-    end
+        stage == :css ->
+          Diagnostics.error(
+            :css,
+            :invalid_options,
+            "source stylesheets must be a list of CSS strings; file and URL references require separate resource policy",
+            module: __MODULE__,
+            source: "stylesheets"
+          )
+
+        true ->
+          Diagnostics.error(
+            :options,
+            :invalid_options,
+            "stylesheets option must be a list of {:css, css} or {:file, path} tuples"
+          )
+      end
+    end)
   end
 
   defp validate_base_url(base_url) do
@@ -7481,9 +7482,40 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
     )
   end
 
+  defp valid_render_list?(values, stage) do
+    limit = Limits.get(:max_entries)
+
+    case CollectionValidator.bounded_length(values, limit) do
+      {:ok, _} -> true
+      :invalid -> false
+      :limit_exceeded -> render_limit_exceeded(:max_entries, limit, stage)
+    end
+  end
+
   # Walk before recursive semantic validation, without creating a flattened tree.
-  defp validate_render_tree(nodes, depth \\ 0, count \\ 0, groups \\ %{}, ancestor_groups \\ []) do
+  defp validate_render_tree(
+         nodes,
+         stage \\ :style,
+         depth \\ 0,
+         count \\ 0,
+         groups \\ %{},
+         ancestor_groups \\ []
+       ) do
     check_render_resource(:max_depth, depth, :html)
+
+    unless valid_render_list?(nodes, :html) do
+      {reason, operation} =
+        if stage == :layout, do: {:invalid_layout, :layout}, else: {:invalid_document, :compute}
+
+      throw(
+        {:render_resource_limit,
+         Diagnostics.error(stage, reason, "node children must be a proper list",
+           module: __MODULE__,
+           operation: operation,
+           source: "children"
+         )}
+      )
+    end
 
     Enum.reduce(nodes, {count, groups}, fn node, {count, groups} ->
       check_render_resource(:max_entries, count + 1, :html)
@@ -7492,7 +7524,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
         %{tag: "template", children: [], content: %{type: :document_fragment, children: children}}
         when is_list(children) ->
           check_render_resource(:max_entries, count + 2, :html)
-          {count, _fragment_groups} = validate_render_tree(children, depth + 1, count + 2)
+          {count, _fragment_groups} = validate_render_tree(children, stage, depth + 1, count + 2)
           {count, groups}
 
         %{tag: "details", attributes: attributes, children: children}
@@ -7501,13 +7533,13 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
             {groups, child_groups} =
               validate_disclosure_group(attributes, groups, ancestor_groups)
 
-            validate_render_tree(children, depth + 1, count + 1, groups, child_groups)
+            validate_render_tree(children, stage, depth + 1, count + 1, groups, child_groups)
           else
-            validate_render_tree(children, depth + 1, count + 1, groups, ancestor_groups)
+            validate_render_tree(children, stage, depth + 1, count + 1, groups, ancestor_groups)
           end
 
         %{children: children} when is_list(children) ->
-          validate_render_tree(children, depth + 1, count + 1, groups, ancestor_groups)
+          validate_render_tree(children, stage, depth + 1, count + 1, groups, ancestor_groups)
 
         %{type: :processing_instruction, data: data} when is_binary(data) ->
           check_render_resource(:max_input_bytes, byte_size(data), :html)
@@ -8733,7 +8765,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
         :error ->
           true
 
-        {:ok, markers} when is_list(markers) ->
+        {:ok, markers} when is_list(markers) and length(markers) >= 0 ->
           Enum.all?(
             markers,
             &(match?(%{type: :text}, &1) or
@@ -8775,41 +8807,46 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
         true
 
       decorations when is_list(decorations) ->
-        check_render_resource(:max_entries, length(decorations), :style)
+        valid_render_list?(decorations, :style) and
+          Enum.all?(decorations, fn decoration ->
+            case decoration do
+              %{
+                lines: lines,
+                color: color,
+                thickness: thickness,
+                underline: underline,
+                overline: overline,
+                strike: strike
+              } ->
+                numbers = [thickness, underline, overline, strike]
 
-        Enum.all?(decorations, fn decoration ->
-          case decoration do
-            %{
-              lines: lines,
-              color: color,
-              thickness: thickness,
-              underline: underline,
-              overline: overline,
-              strike: strike
-            } ->
-              numbers = [thickness, underline, overline, strike]
+                :maps.get(:style, decoration, :solid) in [
+                  :solid,
+                  :dotted,
+                  :dashed,
+                  :double,
+                  :wavy
+                ] and
+                  :maps.get(:skip_ink, decoration, :auto) in [:auto, :none, :all] and
+                  CollectionValidator.proper_list?(lines) and lines != [] and
+                  Enum.all?(lines, &(&1 in [:underline, :overline, :line_through])) and
+                  length(lines) == length(Enum.uniq(lines)) and
+                  is_number(thickness) and thickness >= 0 and
+                  Enum.all?(numbers, fn number ->
+                    if is_number(number) do
+                      check_render_resource(:max_numeric_magnitude, abs(number), :style)
+                      true
+                    else
+                      false
+                    end
+                  end) and
+                  (color == :transparent or
+                     NativeElixirPdfUtilities.Validators.WriterValidator.valid_color?(color))
 
-              :maps.get(:style, decoration, :solid) in [:solid, :dotted, :dashed, :double, :wavy] and
-                :maps.get(:skip_ink, decoration, :auto) in [:auto, :none, :all] and
-                is_list(lines) and lines != [] and
-                Enum.all?(lines, &(&1 in [:underline, :overline, :line_through])) and
-                length(lines) == length(Enum.uniq(lines)) and
-                is_number(thickness) and thickness >= 0 and
-                Enum.all?(numbers, fn number ->
-                  if is_number(number) do
-                    check_render_resource(:max_numeric_magnitude, abs(number), :style)
-                    true
-                  else
-                    false
-                  end
-                end) and
-                (color == :transparent or
-                   NativeElixirPdfUtilities.Validators.WriterValidator.valid_color?(color))
-
-            _ ->
-              false
-          end
-        end)
+              _ ->
+                false
+            end
+          end)
 
       _ ->
         false
@@ -8906,7 +8943,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
     Enum.reduce_while(boxes, {:ok, ids}, fn box, {:ok, ids} ->
       anchors = :maps.get(:inline_fragment_anchors, box, [])
 
-      if is_list(anchors) and Enum.all?(anchors, &is_reference/1) do
+      if CollectionValidator.proper_list?(anchors) and Enum.all?(anchors, &is_reference/1) do
         children =
           if box.type in [:drawing_group, :glyph_group], do: box.boxes, else: []
 
@@ -8922,8 +8959,8 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
 
   defp valid_fieldset_pagination_metadata?(box) do
     case box do
-      %{fieldset_ancestors: ancestors} when is_list(ancestors) ->
-        Enum.all?(ancestors, &is_reference/1) and
+      %{fieldset_ancestors: ancestors} ->
+        CollectionValidator.proper_list?(ancestors) and Enum.all?(ancestors, &is_reference/1) and
           case Map.fetch(box, :fieldset_paint_id) do
             :error ->
               is_number(:maps.get(:y, box, nil))
@@ -8956,24 +8993,26 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
     Diagnostics.error(
       :pagination,
       :invalid_layout,
-      "pagination requires a positive page size and margins that leave a positive printable area"
+      "pagination requires a proper list of boxes, a positive page size and margins that leave a positive printable area"
     )
   end
 
   defp valid_pages?(pages, page_size) do
-    Enum.all?(pages, fn page ->
-      case page do
-        %{size: size, margins: margins, boxes: boxes} when is_list(boxes) ->
-          validate_page_size(size) == :ok and validate_margins(margins) == :ok and
-            validate_printable_area(size, margins) == :ok
+    CollectionValidator.proper_list?(pages) and
+      Enum.all?(pages, fn page ->
+        case page do
+          %{size: size, margins: margins, boxes: boxes} ->
+            CollectionValidator.proper_list?(boxes) and validate_page_size(size) == :ok and
+              validate_margins(margins) == :ok and
+              validate_printable_area(size, margins) == :ok
 
-        %{size: ^page_size, boxes: boxes} when is_list(boxes) ->
-          true
+          %{size: ^page_size, boxes: boxes} ->
+            CollectionValidator.proper_list?(boxes)
 
-        _ ->
-          false
-      end
-    end)
+          _ ->
+            false
+        end
+      end)
   end
 
   defp normalize_furniture(furniture) do
@@ -9157,7 +9196,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
     Diagnostics.error(
       :layout,
       :invalid_layout,
-      "page furniture requires valid pages and matching page geometry"
+      "page furniture requires proper page and box lists with matching page geometry"
     )
   end
 
@@ -9176,6 +9215,7 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
           }
         }
         when is_binary(text) and is_map(registry) and is_map(selected) and is_list(families) and
+               length(families) >= 0 and
                is_number(weight) and font_style in [:normal, :italic] ->
           case String.valid?(text, :fast_ascii) do
             true ->
@@ -9186,10 +9226,10 @@ defmodule NativeElixirPdfUtilities.Validators.HtmlValidator do
                Diagnostics.error(:font, :invalid_encoding, "styled text must be valid UTF-8")}
           end
 
-        %{type: :element, children: children} when is_list(children) ->
+        %{type: :element, children: children} when is_list(children) and length(children) >= 0 ->
           markers = node |> Map.get(:style, %{}) |> Map.get(:_list_marker, [])
 
-          case if(is_list(markers),
+          case if(CollectionValidator.proper_list?(markers),
                  do: validate_font_input_nodes(markers ++ children),
                  else: invalid_styled_document("list markers must be styled text nodes")
                ) do

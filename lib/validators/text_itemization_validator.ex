@@ -42,58 +42,50 @@ defmodule NativeElixirPdfUtilities.Validators.TextItemizationValidator do
       with {:ok, language} <- prepare_language(language) do
         pieces = if is_binary(input), do: [%{text: input}], else: input
 
-        if is_list(pieces) do
-          Enum.reduce_while(pieces, {:ok, []}, fn piece, {:ok, characters} ->
-            FontValidator.reserve(:max_work, 1)
+        message = "text itemization requires UTF-8 text or a proper list of inline text pieces"
 
-            case piece do
-              %{text: text} when is_binary(text) ->
-                FontValidator.reserve(:max_work, byte_size(text))
+        itemize_list(pieces, [], message, fn piece, characters ->
+          case piece do
+            %{text: text} when is_binary(text) ->
+              FontValidator.reserve(:max_work, byte_size(text))
 
-                piece_language =
-                  case Map.get(piece, :language) do
-                    nil -> language
-                    value -> value
-                  end
-
-                with true <- String.valid?(text),
-                     {:ok, language} <- prepare_language(piece_language) do
-                  scalars = String.codepoints(text)
-                  FontValidator.reserve(:max_entries, length(scalars))
-
-                  characters =
-                    scalars
-                    |> Enum.with_index()
-                    |> Enum.reduce(characters, fn {scalar, index}, characters ->
-                      fragments =
-                        case Map.fetch(piece, :owner) do
-                          {:ok, owner} -> [%{owner: owner, text: scalar, offset: index}]
-                          :error -> []
-                        end
-
-                      [
-                        %{displayed: scalar, language: language, fragments: fragments}
-                        | characters
-                      ]
-                    end)
-
-                  {:cont, {:ok, characters}}
-                else
-                  false -> {:halt, failure("text itemization requires valid UTF-8 scalar text")}
-                  error -> {:halt, error}
+              piece_language =
+                case Map.get(piece, :language) do
+                  nil -> language
+                  value -> value
                 end
 
-              _ ->
-                {:halt, failure("inline text pieces require a UTF-8 :text value")}
-            end
-          end)
-          |> case do
-            {:ok, characters} -> {:ok, itemize(Enum.reverse(characters))}
-            error -> error
+              with true <- String.valid?(text),
+                   {:ok, language} <- prepare_language(piece_language) do
+                scalars = String.codepoints(text)
+                FontValidator.reserve(:max_entries, length(scalars))
+
+                characters =
+                  scalars
+                  |> Enum.with_index()
+                  |> Enum.reduce(characters, fn {scalar, index}, characters ->
+                    fragments =
+                      case Map.fetch(piece, :owner) do
+                        {:ok, owner} -> [%{owner: owner, text: scalar, offset: index}]
+                        :error -> []
+                      end
+
+                    [
+                      %{displayed: scalar, language: language, fragments: fragments}
+                      | characters
+                    ]
+                  end)
+
+                {:ok, characters}
+              else
+                false -> failure("text itemization requires valid UTF-8 scalar text")
+                error -> error
+              end
+
+            _ ->
+              failure("inline text pieces require a UTF-8 :text value")
           end
-        else
-          failure("text itemization requires UTF-8 text or a list of inline text pieces")
-        end
+        end)
       end
     end)
   end
@@ -103,48 +95,65 @@ defmodule NativeElixirPdfUtilities.Validators.TextItemizationValidator do
   def prepare_characters(characters, language \\ "und") do
     FontValidator.with_budget(fn ->
       with {:ok, language} <- prepare_language(language) do
-        if is_list(characters) do
-          Enum.reduce_while(characters, {:ok, []}, fn character, {:ok, result} ->
-            FontValidator.reserve(:max_work, 1)
-            FontValidator.reserve(:max_entries, 1)
+        message = "source characters must be a proper list"
 
-            case character do
-              %{displayed: <<_scalar::utf8>>, fragments: fragments} when is_list(fragments) ->
-                FontValidator.reserve(:max_work, length(fragments))
+        itemize_list(characters, [], message, fn character, result ->
+          FontValidator.reserve(:max_entries, 1)
 
-                valid? =
-                  Enum.all?(fragments, fn fragment ->
-                    case fragment do
-                      %{text: <<_source_scalar::utf8>>, offset: offset}
-                      when is_integer(offset) and offset >= 0 ->
-                        Map.has_key?(fragment, :owner) or Map.has_key?(fragment, :scalar_owner)
+          case character do
+            %{displayed: <<_scalar::utf8>>, fragments: fragments} ->
+              with :ok <- validate_fragments(fragments) do
+                {:ok, [Map.put(character, :language, language) | result]}
+              end
 
-                      _ ->
-                        false
-                    end
-                  end)
-
-                if valid?,
-                  do: {:cont, {:ok, [Map.put(character, :language, language) | result]}},
-                  else:
-                    {:halt,
-                     failure(
-                       "source fragments require one UTF-8 scalar, an owner and a non-negative offset"
-                     )}
-
-              _ ->
-                {:halt, failure("source characters require one UTF-8 scalar and a fragment list")}
-            end
-          end)
-          |> case do
-            {:ok, result} -> {:ok, itemize(Enum.reverse(result))}
-            error -> error
+            _ ->
+              failure("source characters require one UTF-8 scalar and a fragment list")
           end
-        else
-          failure("source characters must be a list")
-        end
+        end)
       end
     end)
+  end
+
+  defp itemize_list(values, characters, message, prepare) do
+    case values do
+      [] ->
+        {:ok, itemize(Enum.reverse(characters))}
+
+      [value | rest] ->
+        FontValidator.reserve(:max_work, 1)
+
+        with {:ok, characters} <- prepare.(value, characters) do
+          itemize_list(rest, characters, message, prepare)
+        end
+
+      _ ->
+        failure(message)
+    end
+  end
+
+  defp validate_fragments(fragments) do
+    case fragments do
+      [] ->
+        :ok
+
+      [fragment | rest] ->
+        FontValidator.reserve(:max_work, 1)
+
+        case fragment do
+          %{text: <<_source_scalar::utf8>>, offset: offset}
+          when is_integer(offset) and offset >= 0 and
+                 (is_map_key(fragment, :owner) or is_map_key(fragment, :scalar_owner)) ->
+            validate_fragments(rest)
+
+          _ ->
+            failure(
+              "source fragments require one UTF-8 scalar, an owner and a non-negative offset"
+            )
+        end
+
+      _ ->
+        failure("source fragments must be a proper list")
+    end
   end
 
   @doc "Admits an exact displayed-scalar projection of logical UTF-8 text, allowing Unicode bidi mirrors."

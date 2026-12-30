@@ -7,6 +7,26 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.FontSelectionTest do
   alias NativeElixirPdfUtilities.TestSupport.Paths
   alias NativeElixirPdfUtilities.Validators.{CssFontValidator, CssFontFaceValidator}
 
+  test "resolution rejects an improper fallback list even when its first family is available" do
+    assert {:ok, registry} = Font.load_registry(system_font_discovery: false)
+    families = ["DejaVu Sans", "Missing"]
+
+    assert {:ok, ^families, face} = Font.resolve(families, 400, :normal, registry)
+    assert face.family == "DejaVu Sans"
+    assert [^face] = Font.requested_faces(families, 400, :normal, registry)
+
+    for resolve <- [&Font.resolve/4, &Font.requested_faces/4] do
+      assert {:error, {:invalid_font, diagnostic}} =
+               resolve.(["DejaVu Sans" | :bad], 400, :normal, registry)
+
+      assert diagnostic.stage == :font
+      assert diagnostic.reason == :invalid_font
+      assert diagnostic.operation == :resolve_font
+      assert diagnostic.source == "font-family"
+      assert diagnostic.message =~ "proper fallback list"
+    end
+  end
+
   test "public fallback uses closest weight while CSS uses directional selection" do
     faces = for weight <- [500, 700], do: %{family: "Example", weight: weight, style: :normal}
     assert Font.fallback_faces(%{fallback: faces}, 550, :normal) == faces

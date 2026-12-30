@@ -11,6 +11,7 @@ defmodule NativeElixirPdfUtilities.Validators.WriterValidator do
   alias NativeElixirPdfUtilities.HtmlToPdf.DrawingGeometry
   alias NativeElixirPdfUtilities.HtmlToPdf.PageGeometry
   alias NativeElixirPdfUtilities.HtmlToPdf.Font
+  alias NativeElixirPdfUtilities.Validators.CollectionValidator
   alias NativeElixirPdfUtilities.Validators.FontValidator
   alias NativeElixirPdfUtilities.Validators.HtmlValidator
   alias NativeElixirPdfUtilities.Validators.InfoValidator
@@ -1041,7 +1042,7 @@ defmodule NativeElixirPdfUtilities.Validators.WriterValidator do
         Diagnostics.error(
           :pdf,
           :invalid_pdf_input,
-          "PDF writer requires non-empty valid pages; link_region requires bounded convex counterclockwise QuadPoints and a positive annotation rectangle; rectangle shape must be :rectangle, :wave with a positive stroke and no fill/border styles, {:triangle, direction} with up/down/left/right direction, or {:chevron, :down}; select_arrow requires a chevron and clip rectangle; flow_marker requires zero width, non-negative height and no link/field; baseline_snap_depth must be non-negative numeric when supplied; text/rectangle/image text_baseline_offset must be bounded numeric when supplied; paint_frame requires a finite bounded rectangle supplying the original page paint origin and height; clip requires numeric finite bounded x/y and nonnegative width/height, optional nonnegative border_radius and at most one inner_clip rectangle when supplied; border_cutout requires numeric offsets and positive dimensions when supplied; glyph_group requires valid UTF-8 actual_text and text-only boxes; link_quad_points requires eight finite coordinates forming a nonzero convex quadrilateral within its link_region rectangle; explicit glyph_ids require an embedded font and one positive 16-bit glyph ID per Unicode scalar; glyph_advances require one bounded point advance per explicit glyph and zero advances at zero font size; word_spacing requires a bounded point length; justification spacing requires a bounded point length and strictly increasing UTF-8 offsets inside text",
+          "PDF writer requires non-empty valid pages; link_region requires bounded convex counterclockwise QuadPoints and a positive annotation rectangle; link_quads requires a non-empty list of four-point lists; gauge_gradient requires four RGB stops; rectangle shape must be :rectangle, :wave with a positive stroke and no fill/border styles, {:triangle, direction} with up/down/left/right direction, or {:chevron, :down}; select_arrow requires a chevron and clip rectangle; flow_marker requires zero width, non-negative height and no link/field; baseline_snap_depth must be non-negative numeric when supplied; text/rectangle/image text_baseline_offset must be bounded numeric when supplied; paint_frame requires a finite bounded rectangle supplying the original page paint origin and height; clip requires numeric finite bounded x/y and nonnegative width/height, optional nonnegative border_radius and at most one inner_clip rectangle when supplied; border_cutout requires numeric offsets and positive dimensions when supplied; glyph_group requires valid UTF-8 actual_text and text-only boxes; link_quad_points requires eight finite coordinates forming a nonzero convex quadrilateral within its link_region rectangle; explicit glyph_ids require an embedded font and one positive 16-bit glyph ID per Unicode scalar; glyph_advances require one bounded point advance per explicit glyph and zero advances at zero font size; word_spacing requires a bounded point length; justification spacing requires a bounded point length and strictly increasing UTF-8 offsets inside text",
           operation: :write_pdf,
           module: __MODULE__
         )
@@ -1729,6 +1730,12 @@ defmodule NativeElixirPdfUtilities.Validators.WriterValidator do
         %{type: :actual_text_end} ->
           map_size(Map.delete(box, :css_compositing_scopes)) == 1
 
+        # The shading dictionary collects gradients from every page and appearance box.
+        %{gauge_gradient: colors} when not is_nil(colors) ->
+          match?([_, _, _, _], colors) and
+            Enum.all?(colors, &(match?({_, _, _}, &1) and valid_color?(&1))) and
+            valid_box?(Map.delete(box, :gauge_gradient), parent_height)
+
         %{css_source_positioned: positioned} ->
           is_boolean(positioned) and
             (not positioned or
@@ -1876,16 +1883,6 @@ defmodule NativeElixirPdfUtilities.Validators.WriterValidator do
               nil -> true
               fraction -> is_number(fraction) and fraction >= 0 and fraction <= 1
             end and
-            case Map.get(box, :gauge_gradient) do
-              nil ->
-                true
-
-              colors ->
-                is_list(colors) and length(colors) == 4 and
-                  Enum.all?(colors, fn color ->
-                    is_tuple(color) and tuple_size(color) == 3 and valid_color?(color)
-                  end)
-            end and
             valid_clip_rectangle?(Map.get(box, :clip), true) and
             valid_clip_rectangle?(Map.get(box, :border_cutout)) and
             valid_border_widths?(Map.get(box, :border_widths)) and
@@ -1997,10 +1994,10 @@ defmodule NativeElixirPdfUtilities.Validators.WriterValidator do
   @doc false
   @spec validate_drawing_group(map()) :: :ok | {:error, {atom(), Diagnostics.diagnostic()}}
   def validate_drawing_group(box) do
-    case valid_drawing_group(box, 1, {1, 1, 0, 0}, 0) do
-      {:ok, _count} -> :ok
-      error -> error
-    end
+    # Pagination and direct appearance projection enter without the page scan.
+    with {:ok, _, _} <- scan_boxes([box], 0, false, 0),
+         {:ok, _count} <- valid_drawing_group(box, 1, {1, 1, 0, 0}, 0),
+         do: :ok
   end
 
   # Group dimensions are viewport metadata. Only the explicit clip restricts
@@ -3076,18 +3073,18 @@ defmodule NativeElixirPdfUtilities.Validators.WriterValidator do
         box.font == Font.pdf_name(box.font_face) and String.valid?(box.text, :fast_ascii) and
           case Map.fetch(box, :glyph_ids) do
             {:ok, glyphs} when is_list(glyphs) ->
-              length(glyphs) == length(String.to_charlist(box.text)) and
+              count = length(String.to_charlist(box.text))
+
+              CollectionValidator.bounded_length(glyphs, count) == {:ok, count} and
                 Enum.all?(glyphs, &(is_integer(&1) and &1 in 1..65_535)) and
                 case Map.fetch(box, :glyph_advances) do
                   :error ->
                     true
 
-                  {:ok, advances} when is_list(advances) ->
-                    length(advances) == length(glyphs) and Enum.all?(advances, &bounded_number?/1) and
+                  {:ok, advances} ->
+                    CollectionValidator.bounded_length(advances, count) == {:ok, count} and
+                      Enum.all?(advances, &bounded_number?/1) and
                       (box.font_size > 0 or Enum.all?(advances, &(&1 == 0)))
-
-                  _ ->
-                    false
                 end
 
             :error ->

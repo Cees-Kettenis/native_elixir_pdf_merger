@@ -41,6 +41,34 @@ defmodule NativeElixirPdfUtilities.CollectionBoundaryTest do
     end
   end
 
+  test "all protected outputs reject improper permission lists before writing", %{pdf: pdf} do
+    pages = [%{size: {100, 100}, boxes: []}]
+
+    for {module, operation, write} <- [
+          {HtmlToPdf, :render, &HtmlToPdf.render("<p>Hi</p>", &1)},
+          {PdfWriter, :write_pdf, &PdfWriter.render(pages, &1)},
+          {Merge, :merge, &Merge.merge([pdf, pdf], &1)}
+        ] do
+      opts = [owner_password: "private owner", permissions: [:print | 0]]
+      assert {:error, {:invalid_options, diagnostic}} = write.(encryption: opts)
+
+      assert %{
+               module: ^module,
+               operation: ^operation,
+               reason: :invalid_options,
+               stage: :encryption
+             } = diagnostic
+
+      assert diagnostic.message =~ "encryption"
+      refute inspect(diagnostic) =~ "private owner"
+
+      assert {:ok, protected} =
+               write.(encryption: Keyword.put(opts, :permissions, [:print, :print]))
+
+      assert {:ok, true} = Info.encrypted?(protected)
+    end
+  end
+
   test "direct writer reports improper page and box lists before preparing effects" do
     page = %{size: {100, 60}, boxes: []}
     box = %{type: :flow_marker, x: 0, y: 0, width: 0, height: 0}
@@ -119,6 +147,59 @@ defmodule NativeElixirPdfUtilities.CollectionBoundaryGlobalStateTest do
     on_exit(fn -> Limits.install(limits) end)
     assert {:ok, pdf} = PdfWriter.render(List.duplicate(%{size: {100, 100}, boxes: []}, 2))
     %{pdf: pdf}
+  end
+
+  test "stylesheet admission checks the entry ceiling before reading configured resources" do
+    alias NativeElixirPdfUtilities.HtmlToPdf
+    alias NativeElixirPdfUtilities.HtmlToPdf.Style
+    alias NativeElixirPdfUtilities.Validators.HtmlValidator
+    Limits.install(%{Limits.effective() | max_entries: 2})
+    dom = %{type: :document, children: []}
+    opts = [system_font_discovery: false]
+    sheets = [{:css, ""}, {:file, "unread.css"}]
+    assert {:ok, _} = HtmlValidator.prepare_render_request("", [stylesheets: sheets] ++ opts)
+
+    assert {:error, {:resource_limit_exceeded, diagnostic}} =
+             HtmlToPdf.render("<p>Hi</p>", [stylesheets: sheets ++ [{:css, ""}]] ++ opts)
+
+    assert diagnostic.stage == :options and diagnostic.message =~ "max_entries"
+
+    assert {:error, {:resource_limit_exceeded, diagnostic}} =
+             Style.with_source_style_contexts(
+               dom,
+               ["", "", ""],
+               HtmlValidator.new_css_budget(),
+               fn _, _, _ -> :ok end,
+               opts
+             )
+
+    assert diagnostic.stage == :css and diagnostic.message =~ "max_entries"
+  end
+
+  test "pagination admits the exact entry limit and bounds scans before an improper tail" do
+    alias NativeElixirPdfUtilities.HtmlToPdf.Pagination
+    Limits.install(%{Limits.effective() | max_entries: 1})
+    box = %{type: :rect, x: 0, y: 0, width: 10, height: 10}
+    layout = %{type: :layout, page_size: {100, 100}, margin: 0, boxes: [box]}
+    # Admission counts the input boxes. Placing them also spends the aggregate budget.
+    margins = %{top: 0, bottom: 0, left: 0, right: 0}
+
+    assert :ok =
+             NativeElixirPdfUtilities.Validators.HtmlValidator.validate_pagination_input(
+               layout,
+               [],
+               {:ok, margins}
+             )
+
+    assert {:error, {:resource_limit_exceeded, %{stage: :pagination, message: message}}} =
+             Pagination.paginate(layout)
+
+    assert message =~ "operation exceeds max_entries"
+
+    assert {:error, {:resource_limit_exceeded, diagnostic}} =
+             Pagination.paginate(%{layout | boxes: [box, box | :unvisited]})
+
+    assert diagnostic.stage == :pagination and diagnostic.message =~ "max_entries"
   end
 
   test "collection ceilings apply before preparing oversized requests", %{pdf: pdf} do

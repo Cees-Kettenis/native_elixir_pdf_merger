@@ -20,6 +20,16 @@ defmodule NativeElixirPdfUtilities.Validators.CollectionValidator do
     end
   end
 
+  @doc "Checks list structure when the caller has no length ceiling. Use bounded_length/2 for limited inputs."
+  @spec proper_list?(term()) :: boolean()
+  def proper_list?(values) do
+    # In a guard, length/1 fails the match for an improper tail.
+    case values do
+      list when is_list(list) and length(list) >= 0 -> true
+      _ -> false
+    end
+  end
+
   @doc "Counts a proper list up to its owning validator's configured ceiling, without enumeration or copying."
   @spec bounded_length(term(), non_neg_integer()) ::
           {:ok, non_neg_integer()} | :invalid | :limit_exceeded
