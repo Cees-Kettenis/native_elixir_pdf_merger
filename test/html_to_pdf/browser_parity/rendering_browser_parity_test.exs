@@ -2269,6 +2269,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.RenderingBrowserParityTest do
   # Keep the inventory explicit so an unassigned new fixture still fails this check.
   @dedicated_fixtures ~w(
     preview_font_isolation.html
+    preview_shading_range.html
     vertical_page_break.html
     css_advanced_print_paint.html
     publishing_pages.html

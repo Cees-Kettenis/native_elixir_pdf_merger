@@ -124,9 +124,38 @@ defmodule NativeElixirPdfUtilities.Validators.RenderShadingValidator do
          {:ok, start} <- PdfValidator.number_array(doc, Map.get(function, "C0", [0]), components),
          {:ok, finish} <- PdfValidator.number_array(doc, Map.get(function, "C1", [1]), components),
          true <- pair == [0, 1] or pair == [1, 0] do
-      if pair == [0, 1],
-        do: {:ok, [{left, start}, {right, finish}]},
-        else: {:ok, [{left, finish}, {right, start}]}
+      {start, finish} = if pair == [0, 1], do: {start, finish}, else: {finish, start}
+      {:ok, range_stops(start, finish, left, right)}
+    end
+  end
+
+  # ISO 32000-1 §7.10 clips the result of interpolation. Split the ramp at
+  # each channel's range boundaries before converting the stops to SVG colors.
+  defp range_stops(start, finish, left, right) do
+    channels = Enum.zip(start, finish)
+
+    crossings =
+      for {a, b} <- channels,
+          bound <- [0, 1],
+          min(a, b) < bound and bound < max(a, b),
+          uniq: true,
+          do: (bound - a) / (b - a)
+
+    if crossings == [] do
+      [{left, start}, {right, finish}]
+    else
+      # At most two crossings per device component, local to this segment.
+      count = length(crossings)
+      PdfValidator.charge_reader_budget(:max_entries, count)
+      PdfValidator.charge_reader_budget(:max_work, count * length(channels))
+
+      intermediate =
+        for t <- Enum.sort(crossings) do
+          color = for {a, b} <- channels, do: a + t * (b - a)
+          {left + t * (right - left), color}
+        end
+
+      [{left, start} | intermediate] ++ [{right, finish}]
     end
   end
 end
