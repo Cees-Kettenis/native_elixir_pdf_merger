@@ -245,6 +245,7 @@ defmodule NativeElixirPdfUtilities.Validators.AssemblyValidator do
 
       {:ok,
        Map.merge(source.input, %{
+         assembly_source: opts[:source],
          objects: objects,
          pages: selected_refs,
          inherited: Map.take(source.input.inherited, selected_refs),

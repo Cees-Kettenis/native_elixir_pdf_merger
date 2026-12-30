@@ -17,15 +17,13 @@ defmodule NativeElixirPdfUtilities.Validators.AssemblyAttachmentValidator do
           {:ok, [map()]} | {:error, Diagnostics.detailed_error()}
   def prepare(inputs, target) do
     PdfValidator.with_reader_budget(fn ->
-      indexed = Enum.with_index(inputs, 1)
-
-      with {:ok, counts} <- count_names(indexed) do
+      with {:ok, counts} <- count_names(inputs) do
         inputs =
           if Enum.any?(counts, fn {_, count} -> count > 1 end) do
             used = MapSet.new(Map.keys(counts), &elem(&1, 1))
 
             {inputs, _} =
-              Enum.map_reduce(indexed, used, fn {input, index}, used ->
+              Enum.map_reduce(Enum.with_index(inputs, 1), used, fn {input, index}, used ->
                 rename_input(input, index, counts, used, target)
               end)
 
@@ -39,8 +37,8 @@ defmodule NativeElixirPdfUtilities.Validators.AssemblyAttachmentValidator do
     end)
   end
 
-  defp count_names(indexed) do
-    Enum.reduce_while(indexed, {:ok, %{}}, fn {input, index}, {:ok, counts} ->
+  defp count_names(inputs) do
+    Enum.reduce_while(inputs, {:ok, %{}}, fn input, {:ok, counts} ->
       names =
         for entry <- get_in(input, [:catalog_features, :attachments]) || [],
             key <- [:name, :filename],
@@ -51,12 +49,14 @@ defmodule NativeElixirPdfUtilities.Validators.AssemblyAttachmentValidator do
 
       case Enum.find(local, fn {_, count} -> count > 1 end) do
         {{_, name}, _} ->
+          source = input[:assembly_source] || "input PDF"
+
           {:halt,
            Diagnostics.error(
              :document_structure,
              :unsupported_pdf_feature,
-             "ambiguous embedded file #{inspect(name)} within merge input #{index}",
-             source: "merge input #{index}"
+             "ambiguous embedded file #{inspect(name)} within #{source}",
+             source: source
            )}
 
         nil ->

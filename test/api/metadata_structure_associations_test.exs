@@ -1,7 +1,17 @@
 defmodule NativeElixirPdfUtilities.MetadataStructureAssociationsTest do
   use ExUnit.Case, async: true
 
-  alias NativeElixirPdfUtilities.{Attachments, Forms, HtmlToPdf, Info, Limits, Merge, Transform}
+  alias NativeElixirPdfUtilities.{
+    Attachments,
+    Forms,
+    HtmlToPdf,
+    Info,
+    Limits,
+    Merge,
+    Split,
+    Transform
+  }
+
   alias NativeElixirPdfUtilities.HtmlToPdf.{PdfWriter, SemanticStructure, TaggedPdfWriter}
   alias NativeElixirPdfUtilities.Pdf.Reader
   alias NativeElixirPdfUtilities.Validators.{PdfValidator, ResourceBudgetValidator, XmpValidator}
@@ -1011,6 +1021,25 @@ defmodule NativeElixirPdfUtilities.MetadataStructureAssociationsTest do
              Merge.merge([pdf(), source])
 
     assert message =~ "same.txt"
+
+    for {module, operation, expected_source, result} <- [
+          {Merge, :merge, "merge input 1", Merge.merge([source])},
+          {Transform, :pick_pages, "input PDF", Transform.pick_pages(source, [1])},
+          {Transform, :delete_pages, "input PDF", Transform.delete_pages(source, [2])},
+          {Transform, :rotate_pages, "input PDF", Transform.rotate_pages(source, 90)},
+          {Split, :split_by_page, "split result 1", Split.by_page(source)},
+          {Split, :split_by_ranges, "split result 1", Split.by_ranges(source, [2..2])},
+          {Split, :split_after_page, "split result 1", Split.after_page(source, 1)}
+        ] do
+      assert {:error, {:unsupported_pdf_feature, diagnostic}} = result
+      assert diagnostic.stage == :document_structure
+      assert diagnostic.reason == :unsupported_pdf_feature
+      assert diagnostic.module == module and diagnostic.operation == operation
+      assert diagnostic.source == expected_source
+
+      assert diagnostic.message ==
+               ~s(ambiguous embedded file "same.txt" within #{expected_source})
+    end
 
     source =
       pdf(

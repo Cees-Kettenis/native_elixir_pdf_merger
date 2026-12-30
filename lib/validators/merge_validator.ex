@@ -46,6 +46,7 @@ defmodule NativeElixirPdfUtilities.Validators.MergeValidator do
           required(:pages) => [PdfValidator.ref()],
           required(:inherited) => inherited_pages(),
           required(:outlines) => [OutlineValidator.imported_item()],
+          optional(:assembly_source) => String.t() | nil,
           optional(:layers) => map() | nil,
           optional(:output_intents) => map(),
           optional(:map) => %{optional(PdfValidator.ref()) => destination}
