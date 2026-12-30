@@ -49,6 +49,41 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.SmallAffineScaleTest do
     end
   end
 
+  test "cumulative magnification keeps local clips and clickable artwork aligned" do
+    link = %{
+      type: :link_region,
+      x: 0.00006,
+      y: 0,
+      width: 0.0001,
+      height: 0.00006,
+      link_url: "https://example.org"
+    }
+
+    inner = %{
+      type: :drawing_group,
+      width: 0.0002,
+      height: 0.0001,
+      transform: {100, 0, 0, 100, 0.00012, 0},
+      clip: %{x: 0, y: 0, width: 0.00012, height: 0.00006},
+      boxes: [link]
+    }
+
+    outer = %{
+      type: :drawing_group,
+      width: 0.02,
+      height: 0.01,
+      transform: {10_000, 0, 0, 10_000, 0, 0},
+      boxes: [inner]
+    }
+
+    assert {:ok, pdf} =
+             PdfWriter.render([%{size: {150, 100}, boxes: [outer]}], compress_streams: false)
+
+    assert pdf =~ "100 0 0 100 0.00012 0 cm"
+    assert pdf =~ "0 0 0.00012 0.000060 re W n"
+    assert pdf =~ "/Rect [61.2 0 121.2 60]"
+  end
+
   test "CSS retains small nonzero matrices in PDF while zero scale omits them" do
     for {scale, visible?} <- [{"0.00001", true}, {"0", false}] do
       html = """

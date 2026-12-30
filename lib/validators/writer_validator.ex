@@ -1426,7 +1426,10 @@ defmodule NativeElixirPdfUtilities.Validators.WriterValidator do
               clip -> Map.put(box, :clip, normalize_clip_rectangle(clip, parent_height, false))
             end
 
-          transform = DrawingGeometry.local_group_transform(box, parent_height)
+          {parent, _, _} =
+            DrawingGeometry.composition_parts(composition || {1, 1, 0, 0, nil, nil})
+
+          transform = DrawingGeometry.local_group_transform(box, parent_height, parent)
 
           composition =
             DrawingGeometry.compose_group(box, composition || {1, 1, 0, 0, nil, parent_height})
@@ -1479,6 +1482,7 @@ defmodule NativeElixirPdfUtilities.Validators.WriterValidator do
             end
 
           start = %{type: :drawing_group_start, transform: transform, clip: local_clip}
+          start = prepare_local_precision(start, composition)
 
           start =
             if scopes == [], do: start, else: Map.put(start, :css_compositing_scopes, scopes)
@@ -1772,7 +1776,7 @@ defmodule NativeElixirPdfUtilities.Validators.WriterValidator do
         %{drawing_annotation_rect: _} ->
           false
 
-        %{drawing_page_height: _} ->
+        box when is_map_key(box, :drawing_page_height) or is_map_key(box, :drawing_magnified) ->
           false
 
         %{drawing_link_quad_points: _} ->
@@ -2323,6 +2327,11 @@ defmodule NativeElixirPdfUtilities.Validators.WriterValidator do
     Diagnostics.error(:pdf, reason, message, operation: :write_pdf, module: __MODULE__)
   end
 
+  defp prepare_local_precision(box, composition) do
+    {matrix, _, _} = DrawingGeometry.composition_parts(composition)
+    if DrawingGeometry.magnified?(matrix), do: Map.put(box, :drawing_magnified, true), else: box
+  end
+
   defp normalize_group_annotation(box, composition, parent_height) do
     page_height =
       if composition == nil,
@@ -2372,11 +2381,12 @@ defmodule NativeElixirPdfUtilities.Validators.WriterValidator do
           box
 
         composition ->
-          Map.put(
-            box,
+          box
+          |> Map.put(
             :drawing_page_height,
             elem(DrawingGeometry.composition_parts(composition), 2)
           )
+          |> prepare_local_precision(composition)
       end
 
     box =
@@ -2440,8 +2450,8 @@ defmodule NativeElixirPdfUtilities.Validators.WriterValidator do
         height = Map.get(box, :line_height, box.font_size * 1.2)
 
         {x, y} = DrawingGeometry.text_position(box, page_height)
-        [x, y] = Enum.map([x, y], &Float.round(&1 * 1.0, 4))
-        rect = {sx * x + tx, sy * y + ty, sx * (x + width) + tx, sy * (y + height) + ty}
+        {x, y} = DrawingGeometry.transform_point(x, y, {sx, sy, tx, ty})
+        rect = {x, y, x + sx * width, y + sy * height}
 
         rect =
           DrawingGeometry.intersect_clip(

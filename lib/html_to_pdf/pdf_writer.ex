@@ -299,7 +299,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
                 end
 
               dictionary =
-                "<< /Type /XObject /Subtype /Form /BBox [0 0 #{box_number(width)} #{box_number(height)}] /Resources << /Font << #{font_resource_dictionary(fonts)} >>#{xobject_resource_dictionary(images)}#{graphics_state_resource_dictionary(states)}#{gauge_gradient_dictionary(frame.boxes)} >> /Length #{byte_size(content)} >>"
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 #{pdf_number(width)} #{pdf_number(height)}] /Resources << /Font << #{font_resource_dictionary(fonts)} >>#{xobject_resource_dictionary(images)}#{graphics_state_resource_dictionary(states)}#{gauge_gradient_dictionary(frame.boxes)} >> /Length #{byte_size(content)} >>"
 
               {{id, dictionary <> "\nstream\n" <> content <> "\nendstream"}, id + 1}
             end)
@@ -355,7 +355,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
       )
 
     page_object_ids = Enum.map(page_entries, & &1.page_object_id)
-    page_refs = List.to_tuple(page_object_ids)
+    page_index = List.to_tuple(page_entries)
 
     outline_count =
       if outlines == [],
@@ -368,7 +368,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
     outline_objects =
       OutlineBuilder.build(
         outlines,
-        fn page -> {elem(page_refs, page - 1), 0} end,
+        fn page -> {elem(page_index, page - 1).page_object_id, 0} end,
         next_object_id
       )
 
@@ -399,7 +399,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
              compress_streams?,
              tagged?
            )}
-        ] ++ annotation_objects(entry.annotation_objects, page_refs)
+        ] ++ annotation_objects(entry.annotation_objects, page_index)
       end)
 
     objects =
@@ -654,6 +654,17 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
     {Enum.reverse(entries), next_object_id}
   end
 
+  # The page and its destinations must agree on the emitted bounds. Keep
+  # sub-grid dimensions and related trim/bleed edges at full precision.
+  defp media_size(%{size: {width, height}} = page) do
+    if not is_map_key(page, :trim_box) and not is_map_key(page, :bleed_box) and
+         width >= @raster_boundary_bias and height >= @raster_boundary_bias do
+      {DrawingGeometry.paint_coordinate(width), DrawingGeometry.paint_coordinate(height)}
+    else
+      {width, height}
+    end
+  end
+
   defp page_object(
          page,
          pages_object_id,
@@ -664,7 +675,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
          annotation_object_ids,
          output_intent
        ) do
-    {width, height} = page.size
+    {width, height} = media_size(page)
     fonts = font_resource_dictionary(font_resources)
     xobjects = xobject_resource_dictionary(image_resources)
     graphics_states = graphics_state_resource_dictionary(graphics_state_resources)
@@ -679,21 +690,12 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
 
           {:ok, rectangle} ->
             " /#{name} [" <>
-              (rectangle |> Tuple.to_list() |> Enum.map_join(" ", &box_number/1)) <> "]"
+              (rectangle |> Tuple.to_list() |> Enum.map_join(" ", &pdf_number/1)) <> "]"
         end
       end)
 
-    # Keep the page origin aligned with the four-decimal paint matrix. Use
-    # full precision for sub-grid dimensions and related trim/bleed edges.
-    {width, height} =
-      if page_boxes == "" and width >= @raster_boundary_bias and height >= @raster_boundary_bias do
-        {paint_number(width, 4), paint_number(height, 4)}
-      else
-        {width, height}
-      end
-
     """
-    << /Type /Page /Parent #{pages_object_id} 0 R /MediaBox [0 0 #{box_number(width)} #{box_number(height)}]#{page_boxes} /Resources << /Font << #{fonts} >>#{xobjects}#{graphics_states}#{gradients} >> /Contents #{content_object_id} 0 R#{annotations}#{output_intent_entry(output_intent)} >>
+    << /Type /Page /Parent #{pages_object_id} 0 R /MediaBox [0 0 #{pdf_number(width)} #{pdf_number(height)}]#{page_boxes} /Resources << /Font << #{fonts} >>#{xobjects}#{graphics_states}#{gradients} >> /Contents #{content_object_id} 0 R#{annotations}#{output_intent_entry(output_intent)} >>
     """
     |> String.trim()
   end
@@ -902,12 +904,12 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
         "BT /",
         resource.name,
         " ",
-        format_number(size),
+        local_formatter(box).(size),
         " Tf ",
         matrix
         |> Enum.with_index()
         |> Enum.map_join(" ", fn {value, index} ->
-          if index < 4, do: serialized_value(value), else: format_number(value)
+          if index < 4, do: serialized_value(value), else: local_formatter(box).(value)
         end),
         " Tm <> Tj ET EMC Q"
       ]
@@ -998,11 +1000,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
         matrix =
           transform
           |> Tuple.to_list()
-          |> Enum.map_join(" ", fn number ->
-            if number == trunc(number),
-              do: Integer.to_string(trunc(number)),
-              else: serialized_value(number)
-          end)
+          |> Enum.map_join(" ", &pdf_number/1)
 
         clip =
           case box.clip do
@@ -1010,7 +1008,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
               ""
 
             clip ->
-              clip_rectangle_stream(clip) |> IO.iodata_to_binary()
+              clip_rectangle_stream(clip, local_formatter(box)) |> IO.iodata_to_binary()
           end
 
         "q " <> matrix <> " cm " <> clip
@@ -1020,24 +1018,32 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
     end
   end
 
-  defp annotation_objects(annotation_objects, page_refs) do
+  defp annotation_objects(annotation_objects, page_index) do
     Enum.map(annotation_objects, fn {object_id, annotation} ->
-      {object_id, annotation_object(annotation, page_refs)}
+      {object_id, annotation_object(annotation, page_index)}
     end)
   end
 
-  defp annotation_object(annotation, page_refs) do
+  defp annotation_object(annotation, page_index) do
     {left, bottom, right, top} = annotation.rect
+
+    # QuadPoints already share a grid with their Rect. Plain links may be
+    # narrower than one grid unit even with both edges far from the origin.
+    coordinate =
+      if annotation.quad_points == nil and
+           (right - left < @raster_boundary_bias or top - bottom < @raster_boundary_bias),
+         do: &pdf_number/1,
+         else: &format_number/1
 
     dictionary = [
       "<< /Type /Annot /Subtype /Link /Rect [",
-      format_number(left),
+      coordinate.(left),
       " ",
-      format_number(bottom),
+      coordinate.(bottom),
       " ",
-      format_number(right),
+      coordinate.(right),
       " ",
-      format_number(top),
+      coordinate.(top),
       "]",
       quad_points(annotation),
       " /Border [0 0 0] "
@@ -1049,14 +1055,17 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
           {[dictionary, "/A << /S /URI /URI ("], ") >> >>", url}
 
         {:xyz, page, x, y} ->
+          target = elem(page_index, page - 1)
+          {width, height} = media_size(target.page)
+
           {[
              dictionary,
              "/Dest [",
-             Integer.to_string(elem(page_refs, page - 1)),
+             Integer.to_string(target.page_object_id),
              " 0 R /XYZ ",
-             format_number(x),
+             pdf_number(min(DrawingGeometry.paint_coordinate(x), width)),
              " ",
-             format_number(y),
+             pdf_number(min(DrawingGeometry.paint_coordinate(y), height)),
              " null]"
            ], " >>", nil}
       end
@@ -1113,6 +1122,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
         text =
           case paint do
             nil ->
+              coordinate = local_formatter(box)
               {text_x, text_y} = DrawingGeometry.text_position(box, page_height)
               text_y = text_y + Font.baseline_offset(Map.get(box, :font_face, %{}), box.font_size)
 
@@ -1122,7 +1132,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
                 " /",
                 font_resource.name,
                 " ",
-                format_number(font_size),
+                coordinate.(font_size),
                 " Tf",
                 " ",
                 format_number(red),
@@ -1132,7 +1142,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
                 format_number(blue),
                 " rg",
                 if(not sheared? and not Map.has_key?(box, :glyph_basis),
-                  do: [" ", format_number(text_x), " ", format_number(text_y), " Td"],
+                  do: [" ", coordinate.(text_x), " ", coordinate.(text_y), " Td"],
                   else: [
                     " ",
                     Enum.map_join(
@@ -1141,9 +1151,9 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
                       &serialized_value/1
                     ),
                     " ",
-                    format_number(text_x),
+                    coordinate.(text_x),
                     " ",
-                    format_number(text_y),
+                    coordinate.(text_y),
                     " Tm"
                   ]
                 ),
@@ -1232,7 +1242,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
           clip ->
             [
               "q ",
-              clip_rectangle_stream(clip),
+              clip_rectangle_stream(clip, local_formatter(box)),
               text,
               " Q"
             ]
@@ -1544,7 +1554,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
 
             [
               "q ",
-              clip_rectangle_stream(clip),
+              clip_rectangle_stream(clip, local_formatter(box)),
               rect_paint_stream(box, page_height, graphics_state_resources),
               " Q"
             ]
@@ -2217,7 +2227,12 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
     }
   end
 
-  defp clip_rectangle_stream(clip) do
+  # Use the same cumulative transform decision as projected link geometry.
+  defp local_formatter(box) do
+    if is_map_key(box, :drawing_magnified), do: &pdf_number/1, else: &format_number/1
+  end
+
+  defp clip_rectangle_stream(clip, coordinate \\ &format_number/1) do
     path =
       if Map.has_key?(clip, :path_commands) do
         if Map.has_key?(clip, :css_print_height) do
@@ -2242,7 +2257,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
           ]
         else
           [
-            path_commands(clip.path_commands),
+            path_commands(clip.path_commands, coordinate),
             if(clip.fill_rule == :evenodd, do: " W* n ", else: " W n ")
           ]
         end
@@ -2279,19 +2294,20 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
                 clip.y,
                 clip.width,
                 clip.height,
-                clip.border_radius
+                clip.border_radius,
+                coordinate
               ),
               " W n "
             ]
           else
             [
-              format_number(clip.x),
+              coordinate.(clip.x),
               " ",
-              format_number(clip.y),
+              coordinate.(clip.y),
               " ",
-              format_number(clip.width),
+              coordinate.(clip.width),
               " ",
-              format_number(clip.height),
+              coordinate.(clip.height),
               " re W n "
             ]
           end
@@ -2300,7 +2316,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
 
     case Map.get(clip, :inner_clip) do
       nil -> path
-      inner -> [path, clip_rectangle_stream(inner)]
+      inner -> [path, clip_rectangle_stream(inner, coordinate)]
     end
   end
 
@@ -2347,13 +2363,15 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
           []
 
         clip ->
-          if paint && paint.content_clips, do: [], else: clip_rectangle_stream(clip)
+          if paint && paint.content_clips,
+            do: [],
+            else: clip_rectangle_stream(clip, local_formatter(box))
       end
 
     matrix =
       case paint do
         nil ->
-          Enum.map_join([box.width, 0, 0, box.height, box.x, box.y], " ", &format_number/1)
+          Enum.map_join([box.width, 0, 0, box.height, box.x, box.y], " ", local_formatter(box))
 
         canvas ->
           scale = :erlang.float_to_binary(canvas.point_scale, decimals: 8)
@@ -2470,9 +2488,11 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
   end
 
   defp rect_path(box) do
+    coordinate = local_formatter(box)
+
     case Map.get(box, :shape, :rectangle) do
       shape when shape not in [:rectangle, :wave] ->
-        DrawingGeometry.marker_commands(box) |> path_commands()
+        DrawingGeometry.marker_commands(box) |> path_commands(coordinate)
 
       shape when shape in [:rectangle, :wave] ->
         case Map.get(box, :border_radii) do
@@ -2480,9 +2500,9 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
             radius = min(box.border_radius, min(box.width, box.height) / 2)
 
             if radius > 0,
-              do: rounded_rect_path(box.x, box.y, box.width, box.height, radius),
+              do: rounded_rect_path(box.x, box.y, box.width, box.height, radius, coordinate),
               else:
-                "#{format_number(box.x)} #{format_number(box.y)} #{format_number(box.width)} #{format_number(box.height)} re"
+                "#{coordinate.(box.x)} #{coordinate.(box.y)} #{coordinate.(box.width)} #{coordinate.(box.height)} re"
 
           radii ->
             DrawingGeometry.elliptical_rect_commands(
@@ -2493,24 +2513,24 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
               radii,
               4
             )
-            |> path_commands()
+            |> path_commands(coordinate)
         end
     end
   end
 
-  defp rounded_rect_path(x, y, width, height, radius) do
+  defp rounded_rect_path(x, y, width, height, radius, coordinate) do
     DrawingGeometry.rounded_rect_commands(x, y, width, height, radius)
-    |> path_commands()
+    |> path_commands(coordinate)
   end
 
-  defp path_commands(commands) do
+  defp path_commands(commands, coordinate \\ &format_number/1) do
     Enum.map_join(commands, " ", fn {operation, coordinates} ->
       case operation do
         4 ->
           "h"
 
         _ ->
-          Enum.map_join(coordinates, " ", &format_number/1) <>
+          Enum.map_join(coordinates, " ", coordinate) <>
             " " <>
             Enum.at(["m", "l", "", "c"], operation)
       end
@@ -3791,7 +3811,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
           {:error, _} = failure -> throw({:render_resource_limit, failure})
         end
 
-      bbox = bounds |> Tuple.to_list() |> Enum.map_join(" ", &box_number/1)
+      bbox = bounds |> Tuple.to_list() |> Enum.map_join(" ", &pdf_number/1)
 
       dictionary =
         "<< /Type /XObject /Subtype /Form /BBox [#{bbox}] /Group << /S /Transparency /I true /CS /DeviceRGB >> /Resources << /Font << #{font_resource_dictionary(group_fonts)} >>#{xobject_resource_dictionary(resources)}#{graphics_state_resource_dictionary(group_states)} >> /Length #{byte_size(content)} >>"
@@ -4171,9 +4191,8 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
     IO.iodata_to_binary(output)
   end
 
-  # Page and form bounds are structural. Rounding them like paint coordinates
-  # can collapse a positive extent to zero or move a clip inside its contents.
-  defp box_number(value) do
+  # Preserve structural coordinates and sub-grid paint without PDF exponents.
+  defp pdf_number(value) do
     case NativeElixirPdfUtilities.Validators.PdfValidator.encode_number(
            if(value == trunc(value), do: trunc(value), else: value)
          ) do
@@ -4211,17 +4230,26 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriter do
     |> String.pad_leading(10, "0")
   end
 
-  @compile {:inline, paint_number: 2}
-  defp paint_number(number, decimals) do
-    if number == trunc(number), do: trunc(number), else: Float.round(number, decimals)
-  end
-
   defp format_number(number, decimals \\ 4) do
-    case paint_number(number, decimals) do
-      0 -> "0"
-      1 -> "1"
-      rounded when rounded == trunc(rounded) -> Integer.to_string(trunc(rounded))
-      rounded -> :erlang.float_to_binary(rounded, [:compact, decimals: decimals])
+    # Whole operands are common in text runs and need no rounding or expansion.
+    cond do
+      number == 0 ->
+        "0"
+
+      number == 1 ->
+        "1"
+
+      number == trunc(number) ->
+        Integer.to_string(trunc(number))
+
+      true ->
+        rounded = DrawingGeometry.paint_coordinate(number, decimals)
+
+        cond do
+          rounded == trunc(rounded) -> Integer.to_string(trunc(rounded))
+          decimals == 4 and abs(rounded) < @raster_boundary_bias -> pdf_number(rounded)
+          true -> :erlang.float_to_binary(rounded, [:compact, decimals: decimals])
+        end
     end
   end
 end

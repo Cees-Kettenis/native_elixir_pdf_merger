@@ -33,6 +33,74 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriterTest do
            end)
   end
 
+  test "dashed and dotted borders keep a positive pattern and remain renderable" do
+    alias NativeElixirPdfUtilities.Render
+
+    for style <- [:dashed, :dotted], width <- [0.00001, 0.0001, 1] do
+      rect = %{
+        type: :rect,
+        x: 2,
+        y: 2,
+        width: 6,
+        height: 4,
+        fill_color: nil,
+        border_radius: 0,
+        stroke_color: {0, 0, 0},
+        stroke_width: width,
+        border_styles: %{left: style, right: :solid, top: :solid, bottom: :solid},
+        border_widths: %{left: width, right: width, top: width, bottom: width}
+      }
+
+      assert {:ok, pdf} =
+               PdfWriter.render([%{size: {12, 12}, boxes: [rect]}], compress_streams: false)
+
+      assert pdf =~ "] 0 d"
+      refute pdf =~ "[0 0] 0 d"
+      refute pdf =~ " 0 w "
+      assert {:ok, _} = Render.page(pdf, 1, dpi: 72)
+    end
+  end
+
+  test "link rectangles and XYZ destinations retain sub-grid extents in both axes" do
+    alias NativeElixirPdfUtilities.Pdf.Reader
+
+    for {width, height} <- [{0.00001, 10}, {10, 0.00001}, {0.00006, 0.00006}] do
+      link = %{
+        type: :link_region,
+        x: 10,
+        y: 10,
+        width: width,
+        height: height,
+        link_destination: {:xyz, 2, width, height}
+      }
+
+      pages = [%{size: {40, 40}, boxes: [link]}, %{size: {width, height}, boxes: []}]
+      assert {:ok, pdf} = PdfWriter.render(pages)
+      assert {:ok, %{document: document, pages: [first, second]}} = Reader.read_validated(pdf)
+      [ref] = first.dictionary["Annots"]
+      assert {:ok, annotation} = Reader.dictionary(document, ref)
+      assert annotation["Rect"] == [10, 10, 10 + width, 10 + height]
+      assert [_, {:name, "XYZ"}, x, y, nil] = annotation["Dest"]
+      assert [0, 0, x, y] == second.dictionary["MediaBox"]
+    end
+  end
+
+  test "link destinations cannot round beyond a full-precision media box" do
+    target = %{size: {40.00006, 30.00006}, trim_box: {0, 0, 40, 30}, boxes: []}
+
+    link = %{
+      type: :link_region,
+      x: 2,
+      y: 2,
+      width: 20,
+      height: 10,
+      link_destination: {:xyz, 2, 40.00006, 30.00006}
+    }
+
+    assert {:ok, pdf} = PdfWriter.render([%{size: {72, 72}, boxes: [link]}, target])
+    assert pdf =~ "/XYZ 40.00006 30.00006 null"
+  end
+
   test "paint baseline offsets share bounded admission for text and images" do
     text = %{
       type: :text,
@@ -1488,6 +1556,68 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.PdfWriterGlobalStateTest do
              WriterValidator.validate_native_boxes([start, start, finish, finish])
 
     assert diagnostic.stage == :writer and diagnostic.message =~ "max_depth"
+  end
+
+  test "magnified local rectangles, clips, images and text paint at their projected size" do
+    alias NativeElixirPdfUtilities.Render
+
+    pixels = fn scale, shape ->
+      size = 10 / scale
+      bounds = %{x: 0, y: 0, width: size, height: size}
+
+      rect =
+        Map.merge(bounds, %{
+          type: :rect,
+          border_radius: 0,
+          fill_color: {0, 0, 0},
+          stroke_width: 0,
+          stroke_color: nil
+        })
+
+      box =
+        case shape do
+          :rect ->
+            rect
+
+          :clip ->
+            Map.merge(rect, %{width: 1.0, height: 1.0, clip: bounds})
+
+          :image ->
+            Map.merge(bounds, %{
+              type: :image,
+              image: image_fixture(:png, <<0, 0, 0>>, 1, 1, :device_rgb)
+            })
+
+          :text ->
+            %{
+              type: :text,
+              text: "Hi",
+              font_size: size,
+              x: 0,
+              y: 0,
+              font: "Helvetica",
+              color: {0, 0, 0}
+            }
+        end
+
+      group = %{
+        type: :drawing_group,
+        width: 2 * size,
+        height: 2 * size,
+        transform: {scale, 0, 0, scale, 10, 10},
+        boxes: [box]
+      }
+
+      assert {:ok, pdf} = PdfWriter.render([%{size: {40, 40}, boxes: [group]}])
+      assert {:ok, image} = Render.page(pdf, 1, dpi: 72, format: :rgba)
+      image.data
+    end
+
+    for shape <- [:rect, :clip, :image, :text] do
+      reference = pixels.(100, shape)
+      refute reference == :binary.copy(<<255>>, 40 * 40 * 4)
+      assert pixels.(1_000_000, shape) == reference
+    end
   end
 
   test "integer paint coordinates retain precision beyond binary64's exact integer range" do

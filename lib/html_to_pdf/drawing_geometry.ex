@@ -13,6 +13,28 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.DrawingGeometry do
 
   alias NativeElixirPdfUtilities.HtmlToPdf.{Font, PageGeometry}
 
+  @doc "Keeps sub-grid local coordinates that a parent transform can magnify into visible paint."
+  @spec paint_coordinate(number()) :: number()
+  @spec paint_coordinate(number(), non_neg_integer()) :: number()
+  def paint_coordinate(value, decimals \\ 4) do
+    cond do
+      value == trunc(value) -> value
+      decimals == 4 and abs(value) < @raster_boundary_bias -> value
+      true -> Float.round(value, decimals)
+    end
+  end
+
+  @doc "Checks whether one unit of paint rounding spans at least a point on the page."
+  @spec magnified?(tuple()) :: boolean()
+  def magnified?(transform) do
+    {a, b, c, d, _, _} = affine_matrix(transform)
+    max(abs(a) + abs(c), abs(b) + abs(d)) >= 1 / @raster_boundary_bias
+  end
+
+  defp local_coordinates(values, transform) do
+    if magnified?(transform), do: values, else: Enum.map(values, &paint_coordinate/1)
+  end
+
   @doc "Returns the admitted glyph basis with selected synthetic oblique shear applied."
   @spec glyph_basis(map()) :: {number(), number(), number(), number()}
   def glyph_basis(box) do
@@ -650,7 +672,8 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.DrawingGeometry do
 
   @doc false
   @spec local_group_transform(map(), number() | nil) :: tuple()
-  def local_group_transform(group, parent_height) do
+  @spec local_group_transform(map(), number() | nil, tuple()) :: tuple()
+  def local_group_transform(group, parent_height, parent \\ {1, 1, 0, 0}) do
     {a, b, c, d, e, f} = group.transform
 
     {e, f} =
@@ -666,7 +689,8 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.DrawingGeometry do
 
     # Linear coefficients multiply local coordinates. Decimal-place rounding
     # can erase a nonzero scale or amplify its error across a large box.
-    {a, b, c, d, Float.round(e * 1.0, 4), Float.round(f * 1.0, 4)}
+    [e, f] = local_coordinates([e, f], parent)
+    {a, b, c, d, e, f}
   end
 
   @doc "Rebases admitted writing canvases onto the final physical CSS grid without moving source geometry."
@@ -709,7 +733,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.DrawingGeometry do
     {parent, inherited_clip, parent_height} =
       composition_parts(composition || {1, 1, 0, 0, nil, nil})
 
-    {a, b, c, d, e, f} = local_group_transform(group, parent_height)
+    {a, b, c, d, e, f} = local_group_transform(group, parent_height, parent)
     {pa, pb, pc, pd, pe, pf} = affine_matrix(parent)
 
     affine =
@@ -767,7 +791,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.DrawingGeometry do
   @doc false
   @spec transform_point(number(), number(), tuple()) :: {number(), number()}
   def transform_point(x, y, transform) do
-    [x, y] = Enum.map([x, y], &Float.round(&1 * 1.0, 4))
+    [x, y] = local_coordinates([x, y], transform)
     {a, b, c, d, e, f} = affine_matrix(transform)
     {a * x + c * y + e, b * x + d * y + f}
   end
@@ -786,7 +810,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.DrawingGeometry do
         %{bounds: bounds, expression: box_clip_expression(clip, transform)}
 
       %{x: x, y: y, width: width, height: height} ->
-        [x, y, width, height] = Enum.map([x, y, width, height], &Float.round(&1 * 1.0, 4))
+        [x, y, width, height] = local_coordinates([x, y, width, height], transform)
 
         if Map.get(clip, :border_radius, 0) > 0 or Map.has_key?(clip, :border_radii) do
           {:intersection, [{:contour, edges}]} =

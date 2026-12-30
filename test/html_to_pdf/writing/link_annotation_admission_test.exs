@@ -49,6 +49,30 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.LinkAnnotationAdmissionTest do
              catch_throw(WriterValidator.prepare_link_annotations(page, {2, 0}, true))
   end
 
+  test "writer accounts for expanded small coordinates at the numeric token boundary", %{
+    limits: limits
+  } do
+    region = %{
+      type: :link_region,
+      x: 0,
+      y: 0,
+      width: 0.00001,
+      height: 10,
+      link_url: "https://example.org"
+    }
+
+    pages = [%{size: {72, 72}, boxes: [region]}]
+
+    Limits.install(%{limits | max_numeric_token_bytes: 7})
+    assert {:error, {:resource_limit_exceeded, diagnostic}} = PdfWriter.render(pages)
+    assert diagnostic.stage == :limits and diagnostic.operation == :write_pdf
+    assert diagnostic.message =~ "max_numeric_token_bytes"
+
+    Limits.install(%{limits | max_numeric_token_bytes: 8})
+    assert {:ok, pdf} = PdfWriter.render(pages)
+    assert pdf =~ "/Rect [0 0 0.000010 10]"
+  end
+
   test "raising the output allowance preserves a link rendered at the source byte limit", ctx do
     uri = "https://example.com/"
     html = ~s(<p><a href="#{uri}">Hello</a></p>)
