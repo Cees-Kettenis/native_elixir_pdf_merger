@@ -10,7 +10,7 @@
 
 You shouldn't have to run a browser just to send someone an invoice.
 
-For v1.4.0, we rendered 71 HTML templates with this library and Chromium,
+For v1.5.0, we rendered 71 HTML templates with this library and Chromium,
 using the same fonts and page settings. **Less than 1% of pixels differed
 on each of the 85 pages** at 72 DPI, counting a pixel as changed when any
 RGB channel differed by more than 12 out of 255.
@@ -48,25 +48,13 @@ See the [user guide](docs/README.md) for more examples.
 ```elixir
 def deps do
   [
-    {:native_elixir_pdf_utilities, "~> 1.4.0"}
+    {:native_elixir_pdf_utilities, "~> 1.5.0"}
   ]
 end
 ```
 
 Install `xmerl` if your Erlang/OTP installation doesn't include it. On Linux,
 system font discovery also needs Fontconfig, FreeType and installed fonts.
-
-Mix compiles both native dependencies even if you only read PDFs. With
-`elixir_font_discovery` 0.2.1 and `elixir_resvg` 0.51.3, precompiled binaries
-are available for Linux (x86-64 or ARM64 with glibc 2.35+), macOS (Intel or
-Apple Silicon) and Windows x64 (MSVC or GNU). The build machine needs access
-to GitHub Releases or a populated RustlerPrecompiled cache.
-
-To build from source, including on Alpine Linux (musl), install Rust 1.91+
-and Cargo. On Linux, also install a C toolchain, `pkg-config` and the Fontconfig
-and FreeType development headers. Add `{:rustler, "~> 0.38.0", runtime: false}`
-to your application's dependencies, run `mix deps.get` and set both
-`ELIXIR_FONT_DISCOVERY_BUILD=true` and `ELIXIR_RESVG_BUILD=true` before compiling.
 
 ## License
 

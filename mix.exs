@@ -9,7 +9,7 @@ defmodule NativeElixirPdfUtilities.MixProject do
 
     [
       app: :native_elixir_pdf_utilities,
-      version: "1.4.0",
+      version: "1.5.0",
       elixir: "~> 1.19",
       start_permanent: Mix.env() == :prod,
       description:

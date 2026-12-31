@@ -12,16 +12,6 @@ Version 1.x will preserve the documented public API and supported workflows.
 Minor releases add compatible features, patch releases fix bugs, and intentional
 breaking changes require a new major version.
 
-## 1.5.0: PDF rendering and previews
-
-Render existing PDF pages as images so applications can display previews,
-thumbnails, and selected page regions. Provide control over resolution and page
-selection, with an easy way to create a sheet of thumbnails for a whole document.
-
-The goal is to let an Elixir application show users what a PDF looks like without
-opening a separate viewer. Applications can also use these page images for
-document comparisons and image-based processing of scanned documents.
-
 ## 1.6.0: Complete form authoring and editing
 
 Turn an existing PDF into a fillable form. Create, move, resize, rename, and

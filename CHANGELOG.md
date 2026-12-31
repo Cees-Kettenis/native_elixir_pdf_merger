@@ -1,5 +1,64 @@
 # Changelog
 
+## 1.5.0 - 2026-12-30
+
+### Render existing PDFs as images
+
+The new `NativeElixirPdfUtilities.Render` module turns PDF pages into PNGs or
+raw RGBA pixels in memory. It runs without a browser, PDF viewer or external
+command-line tool.
+
+An invoice list can show each page as a thumbnail and the amount due at a
+larger scale. This example crops the total from the first page of an invoice.
+At the default 144 DPI, the 195 by 35 point rectangle produces a 390 by 70 pixel PNG.
+
+```elixir
+alias NativeElixirPdfUtilities.Render
+
+pdf = File.read!("invoice.pdf")
+{:ok, thumbnail} = Render.thumbnail(pdf, 1)
+{:ok, total} = Render.page(pdf, 1, region: [370, 365, 565, 400])
+
+File.write!("thumbnail.png", thumbnail)
+File.write!("total.png", total)
+```
+
+Page numbers start at 1. The region is `[left, top, right, bottom]` in points
+from the top left of the visible page after rotation. [PDF comparison reports][v150-pdf-comparison]
+use the same coordinates, so you can preview the area around a reported change.
+
+| To generate              | Call                                                  | Result                                                    |
+| ------------------------ | ----------------------------------------------------- | --------------------------------------------------------- |
+| A page from a file       | `Render.page_file("report.pdf", 1)`                 | PNG on a white background at 144 DPI                      |
+| A preview from PDF bytes | `Render.page(pdf, 1, width: 800)`                   | An 800-pixel-wide PNG with the page's aspect ratio        |
+| A thumbnail              | `Render.thumbnail(pdf, 1)`                          | A preview rendered directly at 200 pixels wide            |
+| Separate images          | `Render.pages(pdf, pages: [3, 1..2])`               | Three images in the requested order, starting with page 3 |
+| A contact sheet          | `Render.contact_sheet(pdf, columns: 3, width: 900)` | One 900-pixel-wide image with up to three pages per row   |
+
+Both multi-page calls read the document once and default to all pages. For
+large documents, use `pages:` to process smaller batches. In the PDF Playground,
+**PDF to PNG** also lets you download every page as a numbered PNG in one ZIP.
+
+### What appears in a preview
+
+- The renderer draws text, vector paths, gradients and images, including grayscale and RGB JPEGs and CCITT Group 4 scans. It applies clipping, opacity and blend modes before adding the background, so highlights and comparison overlays preserve the text beneath them.
+- Visible annotations and filled form fields appear by default. Use `annotations: false` to hide them. Values already flattened into the page remain visible.
+- Set `background: :transparent` or supply a colour such as `"#f4f4f4"`. For image processing, `format: :rgba` returns `%{width: width, height: height, data: pixels}` with four bytes per pixel, starting at the top left.
+- Protected PDFs require extraction permission. Output images are unencrypted. See the [preview guide][v150-pdf-rendering] for supported fonts, image formats and limitations such as JPEG 2000 and optional layers.
+
+### Fixes for existing PDF workflows
+
+- **Comparing revisions.** A comparison could report no changes when a white rectangle covered the last digit of `100`, leaving only `10` visible. Strict and visual comparisons now detect when overlapping text or artwork changes drawing order and include the page in changed-only reviews.
+- **PDF layers and stamps.** Comparison now uses each document's saved layer visibility and accounts for the opacity of a stamp as a whole. When visibility depends on viewer settings, the report flags the affected pages with `:optional_content`.
+- **Reading PDFs.** The reader no longer mistakes a nested `/Length` entry for the length of the enclosing stream or an `endobj` inside a comment for the end of an object. Text extraction now resolves font names and encodings stored in separate PDF objects.
+- **Writing protected PDFs.** Direct calls to `HtmlToPdf.PdfWriter.render/2` now apply `encryption:` to the finished PDF, including form fields and accessibility tags. Previously only the higher-level `HtmlToPdf.render/2` applied that protection.
+
+### HTML to PDF fixes
+
+- A hidden radio button with `required` now makes its [radio group][v150-pdf-forms] required in the PDF. Groups in separate forms or shadow trees must use distinct PDF field names.
+- Sliders, meters and progress bars now fill from the right in right-to-left layouts. Inline text no longer disappears when the document root uses `display: contents`.
+- Unused SVG definitions and elements with `display: none` no longer trigger image loads. A missing image in an unused pattern no longer stops the document from rendering.
+
 ## 1.4.0 - 2026-12-23
 
 ### Compare PDFs
