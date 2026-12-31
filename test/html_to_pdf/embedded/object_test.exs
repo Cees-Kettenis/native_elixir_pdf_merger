@@ -170,7 +170,7 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.ObjectTest do
              HtmlToPdf.render("<object data='invalid.html'>Fallback</object>", base_url: root)
   end
 
-  test "PDF embedding diagnoses its 1.5 dependency after source authorization", %{root: root} do
+  test "PDF embedding suggests a page preview after source authorization", %{root: root} do
     ResourceContext.run([authorization_root: root], HtmlValidator.new_image_budget(), fn parent ->
       assert {:error, {:not_implemented, diagnostic}} =
                ObjectValidator.select(
@@ -179,7 +179,8 @@ defmodule NativeElixirPdfUtilities.HtmlToPdf.ObjectTest do
                )
 
       assert diagnostic.stage == :resource and diagnostic.source == "child.pdf"
-      assert diagnostic.message =~ "1.5.0"
+      assert diagnostic.message =~ "<object> cannot embed a PDF directly"
+      assert diagnostic.message =~ "Render.page/2"
 
       assert {:error, {:resource_denied, _}} =
                ObjectValidator.select(

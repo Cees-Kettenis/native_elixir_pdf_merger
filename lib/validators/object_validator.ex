@@ -96,7 +96,7 @@ defmodule NativeElixirPdfUtilities.Validators.ObjectValidator do
           Diagnostics.error(
             :resource,
             :not_implemented,
-            "#{host} PDF page rendering depends on the 1.5.0 PDF composition work; use local HTML, text or a supported still image",
+            "<#{host}> cannot embed a PDF directly. Use Render.page/2 to convert a page to PNG and include it with <img>.",
             operation: :load_embedded_resource,
             module: __MODULE__,
             source: reference
