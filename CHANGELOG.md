@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.5.0 - 2026-12-30
+## 1.5.0 - 2027-01-08
 
 ### Render existing PDFs as images
 
